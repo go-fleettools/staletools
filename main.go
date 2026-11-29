@@ -58,6 +58,8 @@ const usage = `staletools — two ways an installed Go tool is not what you thin
 
 usage:
   staletools [-all] [-want go1.27.1] [-releases] [dir...]
+  staletools -sumdb [dir...]    was each binary VERIFIED by sum.golang.org? (default ~/.local/bin)
+  staletools -sumdb-hook        PreToolUse hook: deny a Bash command running an unverified binary
 
 Two axes, and they are different questions:
 
@@ -103,11 +105,19 @@ func main() {
 	releases := fs.Bool("releases", false, "also ask the module proxy which tools are an OLDER "+
 		"RELEASE of themselves; this one needs the network, so the default run stays local")
 	want := fs.String("want", runtime.Version(), "the toolchain to compare against")
+	sums := fs.Bool("sumdb", false, "verify every Go binary against sum.golang.org (tlog-verified); default dir ~/.local/bin")
+	sumsHook := fs.Bool("sumdb-hook", false, "Claude Code PreToolUse hook: deny a Bash command that runs a ~/.local/bin binary sum.golang.org does not confirm")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		os.Exit(2)
+	}
+	if *sumsHook {
+		os.Exit(sumdbHook(os.Stdin, os.Stdout, os.Stderr))
+	}
+	if *sums {
+		os.Exit(sumdbCheck(fs.Args(), os.Stdout, os.Stderr))
 	}
 	dirs := fs.Args()
 	if len(dirs) == 0 {
