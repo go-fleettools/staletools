@@ -141,23 +141,29 @@ type Verifier struct {
 	// Info reads the build info; nil means debug/buildinfo.Read. A seam for
 	// tests, which cannot make the go tool stamp arbitrary dependency hashes.
 	Info func(io.ReaderAt) (*debug.BuildInfo, error)
+	// MaxSize bounds what is hashed; 0 means MaxFile.
+	MaxSize int64
 }
 
 // Verify returns the verdict for the file at path (symlinks are followed: what
 // runs is the target).
 func (v *Verifier) Verify(path string) (Result, error) {
-	r := Result{Path: path}
 	f, err := os.Open(path)
 	if err != nil {
-		return r, err
+		return Result{Path: path}, err
 	}
 	defer f.Close()
+	return v.verifyOpen(path, f)
+}
+
+func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
+	r := Result{Path: path}
 	st, err := f.Stat()
 	if err != nil {
 		return r, err
 	}
 	if !st.Mode().IsRegular() {
-		r.Verdict = NotGo
+		r.Verdict, r.Detail = NotGo, "not a regular file"
 		return r, nil
 	}
 	// Build info first: it is cheap and rejects scripts and non-Go binaries
@@ -172,8 +178,12 @@ func (v *Verifier) Verify(path string) (Result, error) {
 		r.Detail = "no Go build info"
 		return r, nil
 	}
-	if st.Size() > MaxFile {
-		r.Verdict, r.Detail = Unverified, fmt.Sprintf("larger than %d MiB, not hashed", MaxFile>>20)
+	limit := v.MaxSize
+	if limit == 0 {
+		limit = MaxFile
+	}
+	if st.Size() > limit {
+		r.Verdict, r.Detail = Unverified, fmt.Sprintf("larger than %d bytes, not hashed", limit)
 		return r, nil
 	}
 	h := sha256.New()

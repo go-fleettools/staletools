@@ -15,7 +15,7 @@ const (
 	maxCommand  = 64 << 10
 	maxSegments = 64
 	maxPrograms = 16
-	maxDepth    = 3
+	maxDepth    = 2 // shells inside shells: outer, and two levels of -c
 )
 
 // Decision is a hook answer.
@@ -132,8 +132,8 @@ func resolve(w, binDir, home string) string {
 	case !strings.Contains(w, "/"):
 		w = filepath.Join(binDir, w)
 	}
-	if !filepath.IsAbs(w) || strings.ContainsAny(w, "$`*?[") {
-		return ""
+	if strings.ContainsAny(w, "$`*?[") {
+		return "" // the shell would expand it: what runs cannot be known here
 	}
 	w = filepath.Clean(w)
 	if filepath.Dir(w) != filepath.Clean(binDir) {

@@ -182,11 +182,14 @@ func (o *Ops) SecurityError(msg string) {
 	o.mu.Unlock()
 }
 
+// createTemp is os.CreateTemp; a variable so a test can make the write fail.
+var createTemp = os.CreateTemp
+
 func writeAtomic(p string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), ".tmp-*")
+	f, err := createTemp(filepath.Dir(p), ".tmp-*")
 	if err != nil {
 		return err
 	}
