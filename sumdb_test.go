@@ -107,6 +107,23 @@ func TestSumdbUnreadable(t *testing.T) {
 	}
 }
 
+// The home error alone must refuse: the verifier here is fine, so only the
+// home lookup can produce the message.
+func TestSumdbNoHomeWithWorkingVerifier(t *testing.T) {
+	useVerifier(t, stubSource{}, func(string) *debug.BuildInfo { return bi("v1.0.0", "h1:a") })
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	var out, errb bytes.Buffer
+	if code := sumdbCheck(nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "is not defined") {
+		t.Fatalf("check: %d %q", code, errb.String())
+	}
+	errb.Reset()
+	if code := sumdbHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"x"}}`), &out, &errb); code != 0 ||
+		out.Len() != 0 || !strings.Contains(errb.String(), "is not defined") {
+		t.Fatalf("hook: %d %q %q", code, out.String(), errb.String())
+	}
+}
+
 func TestSumdbVerifierFailure(t *testing.T) {
 	old := newSumVerifier
 	t.Cleanup(func() { newSumVerifier = old })
