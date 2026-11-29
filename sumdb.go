@@ -38,6 +38,12 @@ var newSumVerifier = func() (*sumverify.Verifier, error) {
 	return v, nil
 }
 
+// installBuild is the seam under installPrivate: tests replace it, because the
+// real one clones a repository over the network.
+var installBuild = func(v *sumverify.Verifier, pkg, tag, binDir string) (string, error) {
+	return v.Rebuilder.Install(v.Private, pkg, tag, binDir)
+}
+
 // installPrivate is `staletools -install-private <module>/<cmd>@<tag>`: build
 // the package from a clean clone at the tag (-trimpath), install it into
 // ~/.local/bin, then verify the installed file like any other.
@@ -58,7 +64,7 @@ func installPrivate(spec string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	binDir := filepath.Join(home, ".local", "bin")
-	dest, err := v.Rebuilder.Install(v.Private, pkg, tag, binDir)
+	dest, err := installBuild(v, pkg, tag, binDir)
 	if err != nil {
 		fmt.Fprintln(stderr, "staletools:", err)
 		return 1
