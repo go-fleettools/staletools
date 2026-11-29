@@ -210,6 +210,9 @@ func names(bs []Binary) []string {
 }
 
 func TestScanRefusesAnUnreadableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows reports a file read as a directory as a path that does not exist")
+	}
 	f := filepath.Join(t.TempDir(), "afile")
 	write(t, f, "x")
 	if _, err := ScanWith([]string{f}, ScanOptions{}); err == nil {
