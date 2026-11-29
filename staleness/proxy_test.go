@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -358,8 +359,8 @@ func TestZeroConcurrencyMeansTheDefaultAndNotADeadlock(t *testing.T) {
 }
 
 func TestAnUnwritableCacheDoesNotStopTheAnswer(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes anywhere")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("root writes anywhere, and windows ignores permission bits")
 	}
 	f := &fakeProxy{mods: map[string][]string{"example.com/u": {"v1.0.0"}}}
 	p := newProxy(t, f)

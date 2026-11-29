@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -159,8 +160,8 @@ func TestScanSortsByNameThenDir(t *testing.T) {
 }
 
 func TestScanSkipsAFileItCannotOpen(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root opens anything")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("root opens anything, and windows ignores permission bits")
 	}
 	dir := t.TempDir()
 	copyFile(t, testExe(t), filepath.Join(dir, "ok"))
