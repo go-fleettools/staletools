@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -52,6 +53,12 @@ func TestCLIOutputGolden(t *testing.T) {
 	want, err := os.ReadFile(f)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// A checkout may turn the file's line ends into CRLF, and paths print
+		// with backslashes: neither is what the golden holds.
+		want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
+		got = bytes.ReplaceAll(got, []byte(`\`), []byte("/"))
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("CLI output changed.\n--- got ---\n%s\n--- want ---\n%s", got, want)
