@@ -85,6 +85,58 @@ func TestSumdbCheckExitCodes(t *testing.T) {
 	}
 }
 
+var realNewSumVerifier = newSumVerifier
+
+// Everything the commands cannot read is reported, never turned into a pass.
+func TestSumdbUnreadable(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("LocalAppData", "")
+	if _, err := realNewSumVerifier(); err == nil {
+		t.Fatal("verifier built without a cache directory")
+	}
+	var out, errb bytes.Buffer
+	if code := sumdbCheck(nil, &out, &errb); code != 2 {
+		t.Fatalf("no home, no dir: %d", code)
+	}
+	if code := sumdbHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"x"}}`), &out, &errb); code != 0 ||
+		out.Len() != 0 || !strings.Contains(errb.String(), "(allowed)") {
+		t.Fatalf("hook without home: %d %q %q", code, out.String(), errb.String())
+	}
+}
+
+func TestSumdbVerifierFailure(t *testing.T) {
+	old := newSumVerifier
+	t.Cleanup(func() { newSumVerifier = old })
+	newSumVerifier = func() (*sumverify.Verifier, error) { return nil, os.ErrPermission }
+	var out, errb bytes.Buffer
+	if code := sumdbCheck([]string{t.TempDir()}, &out, &errb); code != 2 {
+		t.Fatalf("check: %d", code)
+	}
+	t.Setenv("HOME", t.TempDir())
+	errb.Reset()
+	if code := sumdbHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"x"}}`), &out, &errb); code != 0 ||
+		out.Len() != 0 || !strings.Contains(errb.String(), "(allowed)") {
+		t.Fatalf("hook: %d %q %q", code, out.String(), errb.String())
+	}
+}
+
+// Not a Bash call: the hook must not even build a verifier.
+func TestSumdbHookIgnoresOtherTools(t *testing.T) {
+	old := newSumVerifier
+	t.Cleanup(func() { newSumVerifier = old })
+	newSumVerifier = func() (*sumverify.Verifier, error) {
+		t.Fatal("verifier built for a non-Bash call")
+		return nil, nil
+	}
+	var out, errb bytes.Buffer
+	if code := sumdbHook(strings.NewReader(`{"tool_name":"Read","tool_input":{"command":"gitpush"}}`), &out, &errb); code != 0 ||
+		out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("%d %q %q", code, out.String(), errb.String())
+	}
+}
+
 func TestSumdbHook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
