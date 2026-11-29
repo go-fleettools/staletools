@@ -145,7 +145,7 @@ func TestScanSortsByNameThenDir(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		d := t.TempDir()
 		copyFile(t, testExe(t), filepath.Join(d, "same"))
-		dirs = append([]string{d}, dirs...) // handed over newest first
+		dirs = append(dirs, d) // handed over in order: a reversing sort must fail
 	}
 	many, err := ScanWith(dirs, ScanOptions{})
 	if err != nil || len(many) != 6 {

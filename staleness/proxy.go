@@ -102,7 +102,7 @@ func Latest(ctx context.Context, modules []string, p Proxy) map[string]Release {
 	}
 	out := make(map[string]Release, len(modules))
 	var mu sync.Mutex
-	sem := make(chan struct{}, p.Concurrency)
+	sem := make(chan struct{}, max(p.Concurrency, 1)) // never 0: that would wait forever
 	var wg sync.WaitGroup
 	seen := map[string]bool{}
 	for _, m := range modules {
@@ -269,10 +269,11 @@ func (p Proxy) cached(mod string) (Release, bool) {
 func (p Proxy) store(mod string, r Release) {
 	// Marshal of this struct cannot fail: strings, a time and a slice of strings.
 	b, _ := json.Marshal(cacheEntry{Fetched: p.Now(), Latest: r.Latest, Versions: r.Versions})
-	if os.MkdirAll(p.CacheDir, 0o700) != nil {
-		return
+	var tmp *os.File
+	err := os.MkdirAll(p.CacheDir, 0o700)
+	if err == nil {
+		tmp, err = os.CreateTemp(p.CacheDir, "tmp-*")
 	}
-	tmp, err := os.CreateTemp(p.CacheDir, "tmp-*")
 	if err != nil {
 		return
 	}

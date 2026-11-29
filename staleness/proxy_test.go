@@ -339,18 +339,40 @@ func TestNoCacheDirMeansNothingIsWrittenAnywhere(t *testing.T) {
 }
 
 func TestZeroConcurrencyMeansTheDefaultAndNotADeadlock(t *testing.T) {
-	f := &fakeProxy{mods: map[string][]string{"example.com/z": {"v1.0.0"}}}
+	f := &fakeProxy{mods: map[string][]string{}, delay: 20 * time.Millisecond}
+	var mods []string
+	for _, n := range "abcdefghijklmnop" {
+		m := "example.com/" + string(n)
+		f.mods[m] = []string{"v1.0.0"}
+		mods = append(mods, m)
+	}
 	p := newProxy(t, f)
 	p.Concurrency = 0
-	done := make(chan map[string]Release, 1)
-	go func() { done <- Latest(context.Background(), []string{"example.com/z"}, p) }()
-	select {
-	case got := <-done:
-		if got["example.com/z"].Latest != "v1.0.0" {
-			t.Errorf("%+v", got)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Latest with Concurrency 0 never returned")
+	got := Latest(context.Background(), mods, p)
+	if len(got) != len(mods) {
+		t.Fatalf("%d answers", len(got))
+	}
+	if peak := f.peak.Load(); peak < 2 || peak > defaultConcurrency {
+		t.Errorf("peak in flight = %d, want 2..%d (zero means the default)", peak, defaultConcurrency)
+	}
+}
+
+func TestAnUnwritableCacheDoesNotStopTheAnswer(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	f := &fakeProxy{mods: map[string][]string{"example.com/u": {"v1.0.0"}}}
+	p := newProxy(t, f)
+	p.CacheDir = t.TempDir()
+	if err := os.Chmod(p.CacheDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(p.CacheDir, 0o700)
+	if r := Latest(context.Background(), []string{"example.com/u"}, p)["example.com/u"]; r.Latest != "v1.0.0" || r.Err != nil {
+		t.Errorf("%+v", r)
+	}
+	if ents, _ := os.ReadDir(p.CacheDir); len(ents) != 0 {
+		t.Errorf("wrote into a read-only directory: %v", ents)
 	}
 }
 
