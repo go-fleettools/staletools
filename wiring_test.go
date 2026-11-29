@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +12,15 @@ import (
 func TestAskProxyAnswersForAnUnaskedModuleWithAnError(t *testing.T) {
 	r := askProxy(nil)("example.com/never-asked")
 	if r.Err == nil || r.Mod != "example.com/never-asked" {
+		t.Errorf("%+v", r)
+	}
+}
+
+// A module that WAS asked keeps the proxy layer's own answer (here a refusal of
+// a name that is no module path), not the fallback's message.
+func TestAskProxyKeepsTheAnswerOfAModuleItAsked(t *testing.T) {
+	r := askProxy([]string{"command-line-arguments"})("command-line-arguments")
+	if r.Err == nil || strings.Contains(r.Err.Error(), "cannot ask the proxy") {
 		t.Errorf("%+v", r)
 	}
 }
