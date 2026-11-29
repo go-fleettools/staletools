@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -93,7 +94,10 @@ func TestDecide(t *testing.T) {
 	if d := run(info("v1.0.0", "v1.2.3", hGood)); d.Deny || len(d.Notes) != 1 || !strings.Contains(d.Notes[0], "unreachable") {
 		t.Fatalf("unreachable: %+v", d)
 	}
-	// Cannot read the file: allowed, noted.
+	// Cannot read the file: allowed, noted. (Windows has no mode 000.)
+	if runtime.GOOS == "windows" {
+		return
+	}
 	v := &Verifier{Info: func(io.ReaderAt) (*debug.BuildInfo, error) { return nil, nil }}
 	os.Chmod(filepath.Join(bin, "tool"), 0o000)
 	defer os.Chmod(filepath.Join(bin, "tool"), 0o755)

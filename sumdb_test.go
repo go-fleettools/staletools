@@ -158,6 +158,7 @@ func TestSumdbHookIgnoresOtherTools(t *testing.T) {
 func TestSumdbHook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	bin := filepath.Join(home, ".local", "bin")
 	os.MkdirAll(bin, 0o755)
 	os.WriteFile(filepath.Join(bin, "evil"), []byte("GO:v2.0.0"), 0o755)
