@@ -33,3 +33,5 @@ module github.com/go-fleettools/staletools
 // belongs on a clock, as modfloor beside the nightly vulnscan sweep, and not in
 // one more paragraph here.
 go 1.27.4
+
+require golang.org/x/sys v0.50.0

@@ -1,13 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
+
+	"github.com/go-fleettools/staletools/staleness"
 )
 
 // onPath reports whether a directory is one the shell actually searches.
@@ -48,73 +49,40 @@ func onPath(dir string) bool {
 // It is behind a FLAG because it needs the network: the default run stays local
 // and immediate, which is what makes it something one actually runs.
 
-// release is what the module proxy says about one module.
-type release struct {
-	Mod      string
-	Latest   string   // the newest released version, "" when there is none
-	Versions []string // every released version, oldest first, as the go command orders them
-	Err      error
-}
-
-// has reports the position of v in the ordered list, or -1.
-func (r release) has(v string) int {
-	for i, got := range r.Versions {
-		if got == v {
-			return i
-		}
-	}
-	return -1
-}
-
-// askProxy asks the module proxy for every released version of mod.
+// The release logic lives in the public staleness package; these are the
+// names this command has always used for it.
 //
-// ⭐ `go list -m -versions` is the oracle rather than a tag listing or the GitHub
-// API, for three reasons: it answers the question actually being asked — what
-// `@latest` would install — it orders the versions ITSELF, semantically, so this
-// file needs no version parser and no dependency, and it costs no GitHub API
-// budget, which on this machine is shared with Renovate and is exhaustible.
+// ⭐ The proxy is asked through the GOPROXY protocol (staleness.Latest), not
+// through `go list` and never through the GitHub API: no REST budget is spent,
+// and the answers are cached on disk for six hours.
 //
-// ⛔ It is NOT a string comparison against the newest. A tool built from an
-// unreleased commit carries a pseudo-version that appears nowhere in the list,
-// and calling that "behind" without saying why would be the same mislabel this
-// file's sibling `behind` was fixed for.
-func askProxy(mod string) release {
-	r := release{Mod: mod}
-	out, err := exec.Command("go", "list", "-m", "-versions", mod).Output()
-	if err != nil {
-		r.Err = fmt.Errorf("cannot ask the proxy about %s: %w", mod, err)
-		return r
-	}
-	f := strings.Fields(strings.TrimSpace(string(out)))
-	if len(f) > 1 {
-		r.Versions = f[1:]
-		r.Latest = r.Versions[len(r.Versions)-1]
-	}
-	return r
-}
+// ⛔ The verdict is NOT a string comparison against the newest. A tool built
+// from an unreleased commit carries a pseudo-version that appears nowhere in
+// the list, and calling that "behind" would be a mislabel.
+type release = staleness.Release
 
-// verdict is what one installed tool's version means.
-type verdict int
+type verdict = staleness.State
 
 const (
-	current    verdict = iota // the newest release
-	behindRel                 // an older release
-	unreleased                // built from a commit that is not a release
-	unknown                   // the proxy could not be asked
+	current    = staleness.Current
+	behindRel  = staleness.Behind
+	unreleased = staleness.Unreleased
+	unknown    = staleness.NotMeasured
 )
 
-func judge(installed string, r release) verdict {
-	switch {
-	case r.Err != nil:
-		return unknown
-	case r.Latest == "":
-		return unknown
-	case installed == r.Latest:
-		return current
-	case r.has(installed) >= 0:
-		return behindRel
-	default:
-		return unreleased
+// judge is the version-only judgement: this command's report keeps a binary
+// built from a tree in the group its VERSION says (see staleness.Judge for
+// the library's separate built-locally state).
+func judge(installed string, r release) verdict { return staleness.JudgeVersion(installed, r) }
+
+// askProxy asks the proxy about every module at once, concurrently and cached.
+func askProxy(mods []string) func(string) release {
+	got := staleness.Latest(context.Background(), mods, staleness.ProxyFromEnv())
+	return func(m string) release {
+		if r, ok := got[m]; ok {
+			return r
+		}
+		return release{Mod: m, Err: fmt.Errorf("cannot ask the proxy about %s", m)}
 	}
 }
 
@@ -131,11 +99,11 @@ func judge(installed string, r release) verdict {
 func reportReleases(w io.Writer, tools []tool) bool {
 	home, _ := os.UserHomeDir()
 	hooksPath, hooksErr := gitHooksPath(execRunner(home))
-	return reportReleasesWith(w, tools, askProxy, hooksPath, hooksErr)
+	return reportReleasesWith(w, tools, askProxy(modulesOf(tools)), hooksPath, hooksErr)
 }
 
-func reportReleasesWith(w io.Writer, tools []tool, ask func(string) release,
-	hooksPath string, hooksErr error) bool {
+// modulesOf is the sorted set of modules the proxy can be asked about.
+func modulesOf(tools []tool) []string {
 	mods := map[string]bool{}
 	for _, t := range tools {
 		if t.mod != "" && t.mod != "command-line-arguments" {
@@ -147,6 +115,12 @@ func reportReleasesWith(w io.Writer, tools []tool, ask func(string) release,
 		names = append(names, m)
 	}
 	sort.Strings(names)
+	return names
+}
+
+func reportReleasesWith(w io.Writer, tools []tool, ask func(string) release,
+	hooksPath string, hooksErr error) bool {
+	names := modulesOf(tools)
 
 	asked := map[string]release{}
 	for _, m := range names {
@@ -177,7 +151,7 @@ func reportReleasesWith(w io.Writer, tools []tool, ask func(string) release,
 		dead := inertInHooksDir(t.name, t.dir, hooksPath)
 		switch v {
 		case behindRel:
-			rw.behind = len(r.Versions) - 1 - r.has(t.modVersion)
+			rw.behind = len(r.Versions) - 1 - r.Has(t.modVersion)
 			if dead {
 				inert = append(inert, rw)
 			} else {
