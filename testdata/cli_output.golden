@@ -1,0 +1,39 @@
+READ GO SOURCE and are behind go1.27.1 — these do not fail, they MISREPORT:
+  deadcode               go1.26.2     <local>
+                         go install golang.org/x/tools/cmd/deadcode@latest
+
+INSTALLED TWICE with different toolchains — PATH order decides which runs:
+  gitpush
+      go1.27.4     <local>
+      go1.26.0     <other>
+
+every Go tool found:
+· deadcode               go1.26.2     <local>  reads Go source
+  gofmt2                 go1.27.4     <local>
+  gitpush                go1.27.4     <local>
+· gitpush                go1.26.0     <other>
+  pre-push               go1.27.4     <hooks>
+  wip                    go1.27.4     <local>
+  mute                   go1.27.4     <local>
+
+7 Go tool(s), 2 behind go1.27.1, 1 of those read Go source
+--- releases ---
+
+an OLDER RELEASE of themselves — what runs is not what the repository says.
+→ marks the 1 SOMETHING RUNS — the shell's PATH, or git's hooks path; the other 3 are where nothing reaches them:
+→ pre-push               v0.3.2         → v0.10.0        3 release(s) back   <hooks>
+                         go install example.com/gitsafe/cmd/guard@v0.10.0
+  gitpush                v0.6.3         → v0.10.0        2 release(s) back   <other>
+                         go install example.com/gitsafe/cmd/gitpush@v0.10.0
+  deadcode               v0.30.0        → v0.31.0        1 release(s) back   <local>
+                         go install golang.org/x/tools/cmd/deadcode@v0.31.0
+  gitpush                v0.9.0         → v0.10.0        1 release(s) back   <local>
+                         go install example.com/gitsafe/cmd/gitpush@v0.10.0
+
+built from a commit that is NOT a release — reproducible only if that commit is known:
+  wip                    v0.0.0-20261009191519-0b2875c39dba latest release v0.1.0   <local>
+
+the proxy could not be asked about these — NOT a verdict of up to date:
+  mute                   v1.0.0                         no network
+
+5 module(s) asked: 4 tool(s) on an older release (1 of them RUN), 1 from an unreleased commit, 0 unrunnable copies in git's hooks path, 1 unanswerable

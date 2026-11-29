@@ -45,17 +45,17 @@ func TestJudgeSeparatesTheFourAnswers(t *testing.T) {
 // c'est faux. On ne compare pas, on lit la POSITION dans la liste que la commande
 // `go` a ordonnée.
 func TestBehindIsCountedByPositionNotByBytes(t *testing.T) {
-	if i := gitsafe.has("v0.9.0"); i != 3 {
+	if i := gitsafe.Has("v0.9.0"); i != 3 {
 		t.Fatalf("position de v0.9.0 = %d, attendu 3", i)
 	}
-	back := len(gitsafe.Versions) - 1 - gitsafe.has("v0.9.0")
+	back := len(gitsafe.Versions) - 1 - gitsafe.Has("v0.9.0")
 	if back != 1 {
 		t.Errorf("v0.9.0 est en retard de %d release(s), attendu 1", back)
 	}
-	if back := len(gitsafe.Versions) - 1 - gitsafe.has("v0.6.3"); back != 4 {
+	if back := len(gitsafe.Versions) - 1 - gitsafe.Has("v0.6.3"); back != 4 {
 		t.Errorf("v0.6.3 est en retard de %d, attendu 4", back)
 	}
-	if i := gitsafe.has("v0.11.0"); i != -1 {
+	if i := gitsafe.Has("v0.11.0"); i != -1 {
 		t.Errorf("une version absente doit rendre -1, a rendu %d", i)
 	}
 }
@@ -119,8 +119,8 @@ func TestWhatRunsComesFirstWhateverTheDistance(t *testing.T) {
 	// le proxy.
 	dRel := release{Mod: "d", Versions: []string{"v0.1.0", "v0.2.0", "v0.3.0"}, Latest: "v0.3.0"}
 	lRel := release{Mod: "l", Versions: []string{"v0.9.0", "v0.10.0"}, Latest: "v0.10.0"}
-	dBack := len(dRel.Versions) - 1 - dRel.has(tools[0].modVersion)
-	lBack := len(lRel.Versions) - 1 - lRel.has(tools[1].modVersion)
+	dBack := len(dRel.Versions) - 1 - dRel.Has(tools[0].modVersion)
+	lBack := len(lRel.Versions) - 1 - lRel.Has(tools[1].modVersion)
 	if dBack <= lBack {
 		t.Fatalf("le témoin est mal construit: %d doit dépasser %d", dBack, lBack)
 	}

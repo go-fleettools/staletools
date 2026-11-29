@@ -178,12 +178,39 @@ that is permanently red for a reason nobody can act on stops being read.
 ⚠ If git cannot be asked where it looks, the report says so beside the lines the answer
 would have ranked. An unreadable answer is not a verdict that nothing runs them.
 
-### The oracle is `go list -m -versions`, not a tag listing
+### The oracle is the Go module proxy, not a tag listing
 
-Three reasons: it answers the question actually being asked — what `@latest` would
-install; it **orders the versions itself**, semantically, so this tool needs no
-version parser and no dependency (it has none); and it costs no GitHub API budget,
-which on this machine is shared with Renovate and is exhaustible.
+It answers the question actually being asked — what `@latest` would install — through
+the [GOPROXY protocol](https://go.dev/ref/mod#goproxy-protocol) (`@v/list`, `@latest`;
+`$GOPROXY`, default proxy.golang.org), and it costs no GitHub API budget, which on this
+machine is shared with Renovate and is exhaustible. Answers are cached on disk for six
+hours (one request per module per 6 h), at most four run at once, and `GOPROXY=direct`
+or `off` means *not measured*, never a fall-back to a VCS host.
+
+## As a library: `staleness`
+
+```go
+import "github.com/go-fleettools/staletools/staleness"
+
+bins, _ := staleness.Scan(dirs)                       // debug/buildinfo of each executable
+rel := staleness.Latest(ctx, modules, staleness.ProxyFromEnv())
+v := staleness.Judge(bins[0], rel[bins[0].Module])    // v.State
+```
+
+Five distinct states, none folded into "current": **current**, **behind** (with the
+number of releases back), **unreleased** (a pseudo-version), **built locally** (no
+module sum, or `(devel)`: the version string is shown and cannot be compared) and
+**not measured** (proxy unreachable, module unknown). `staleness.CheckSelf` compares
+the running program with the file now on disk and with the latest release.
+
+`staleness/proc` lists processes whose executable lies under given directories and
+which started before that file was last modified, so they still run the previous
+build. On darwin it uses `sysctl` (`kern.proc.all`, `kern.procargs2`), without cgo;
+other platforms return `proc.ErrNotMeasured`. Processes it cannot read are counted
+(`Listing.Unreadable`), not dropped. Nothing is signalled or restarted.
+
+Bounds: only the given directories; regular files only; files over 256 MiB skipped;
+a symlink is followed only if its target stays under the user's home.
 
 ⛔ And it is **not** a comparison against the newest string. A tool built from an
 unreleased commit carries a pseudo-version that appears nowhere in the list, so it is

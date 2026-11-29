@@ -41,18 +41,17 @@
 package main
 
 import (
-	"debug/buildinfo"
 	"errors"
 	"flag"
 	"fmt"
 	"go/version"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strings"
+
+	"github.com/go-fleettools/staletools/staleness"
 )
 
 const usage = `staletools — two ways an installed Go tool is not what you think
@@ -86,19 +85,6 @@ exit status:
   1  something is behind or shadowed — the message says which
   2  refused: a directory that cannot be read
 `
-
-// sourceReaders are the modules a tool must import to parse Go source.
-//
-// go/types and go/parser are in the STANDARD LIBRARY, so they leave no
-// trace in the module list — which is why the signal is these. A tool that
-// walks packages uses go/packages; one that runs analysers uses
-// go/analysis; both live in x/tools.
-var sourceReaders = []string{
-	"golang.org/x/tools",
-	"honnef.co/go/tools",
-	"github.com/golangci/golangci-lint",
-	"mvdan.cc/gofumpt",
-}
 
 type tool struct {
 	name, dir, path, goVersion string
@@ -157,43 +143,20 @@ func defaultDirs() []string {
 // A file that is not a Go binary is skipped in silence: these directories
 // hold shell scripts and symlinks too, and a tool that complained about
 // each one would bury its own answer.
+//
+// The reading itself is staleness.Scan, which also bounds it: regular files
+// only, nothing over 256 MiB, symlinks kept only when their target stays under
+// the user's home.
 func scan(dirs []string) ([]tool, error) {
-	var out []tool
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			// A directory that does not exist is not an error: not every
-			// machine has both.
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			p := filepath.Join(dir, e.Name())
-			bi, err := buildinfo.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			t := tool{name: e.Name(), dir: dir, path: bi.Path, goVersion: bi.GoVersion}
-			t.mod, t.modVersion = bi.Main.Path, bi.Main.Version
-			paths := make([]string, 0, len(bi.Deps))
-			for _, d := range bi.Deps {
-				paths = append(paths, d.Path)
-			}
-			t.readsSource = readsGoSource(paths)
-			out = append(out, t)
-		}
+	bins, err := staleness.Scan(dirs)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].name != out[j].name {
-			return out[i].name < out[j].name
-		}
-		return out[i].dir < out[j].dir
-	})
+	out := make([]tool, 0, len(bins))
+	for _, b := range bins {
+		out = append(out, tool{name: b.Name, dir: b.Dir, path: b.Path, goVersion: b.GoVersion,
+			mod: b.Module, modVersion: b.ModVersion, readsSource: b.ReadsSource})
+	}
 	return out, nil
 }
 
@@ -295,16 +258,7 @@ func report(w io.Writer, tools []tool, want string, all bool, releases bool) (pr
 // "golang.org/x/tools/gopls" and must NOT match
 // "golang.org/x/toolsomething" — the slash is what separates a submodule
 // from a different module whose name starts the same way.
-func readsGoSource(deps []string) bool {
-	for _, d := range deps {
-		for _, m := range sourceReaders {
-			if d == m || strings.HasPrefix(d, m+"/") {
-				return true
-			}
-		}
-	}
-	return false
-}
+func readsGoSource(deps []string) bool { return staleness.ReadsGoSource(deps) }
 
 // behind reports whether a tool's toolchain is OLDER than the wanted one.
 //
