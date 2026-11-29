@@ -90,6 +90,7 @@ tlog-verifying checksum-database client). `debug/buildinfo` is the standard libr
 ```
 staletools [-all] [-want go1.27.1] [-releases] [dir...]
 staletools -sumdb [dir...]
+staletools -install-private <module>/<cmd>@<tag>
 staletools -sumdb-hook            # Claude Code PreToolUse hook, JSON on stdin
 ```
 
@@ -211,15 +212,44 @@ of the record would only believe the transport. No environment variable, flag or
 | `VERIFIED` | every module's `h1:` is confirmed by the database |
 | `MISMATCH` | the database holds a *different* hash for a module version: built from other bytes than the published ones |
 | `UNVERIFIED` | not confirmed: 404/410 (not yet published), unreachable, misbehaving, or a dependency with no recorded hash. **An unreadable answer is never VERIFIED** |
-| `NOSUM` | built from a working tree (main module `(devel)`, or a VCS pseudo-version with no recorded sum): nothing published to compare |
+| `REBUILT-OK` | a private module (see below): a clean rebuild from its repository is byte-identical |
+| `REBUILD-MISMATCH` | a private module whose rebuild differs: not what its repository builds |
+| `UNREBUILDABLE` | a private module that cannot be rebuilt (not a tag commit, modified tree, no `-trimpath`, unlisted private dependency, clone failed); the reason is named |
+| `NOSUM` | built from a working tree, or from a module with no anchor at all: nothing to compare against |
 | `NOTGO` | not a Go binary (counted, not listed) |
 
 | exit | |
 |---|---|
-| `0` | every Go binary `VERIFIED` |
-| `1` | a `MISMATCH`, `UNVERIFIED` or unreadable one (named, with the remedy `GOBIN=<dir> go install <path>@<version>` once the database answers — never `GONOSUMDB`), or no Go binary found |
-| `3` | nothing worse than `NOSUM` |
+| `0` | every Go binary `VERIFIED` or `REBUILT-OK` |
+| `1` | anything else (`MISMATCH`, `REBUILD-MISMATCH`, `UNREBUILDABLE`, `UNVERIFIED`, `NOSUM`, unreadable; named, with the remedy `GOBIN=<dir> go install <path>@<version>` once the database answers — never `GONOSUMDB` — or `-install-private`), or no Go binary found |
 | `2` | refused: a directory that cannot be read |
+
+### Second anchor: private modules, by rebuild
+
+A private repository is never in sum.golang.org ([private modules](https://go.dev/ref/mod#private-modules)),
+so its binaries get a different proof: they are **rebuilt**. List the trusted private
+repositories, one `host/owner/repo` per line (`#` comments), in
+`os.UserConfigDir()/staletools/private-modules`
+(`~/Library/Application Support/staletools/private-modules` on macOS):
+
+    github.com/go-tex/measure
+
+The clone URL is always `https://` + the line: the file cannot name ssh, a path or a
+credential. For a binary whose main module matches, the checks are: `vcs.revision` is the
+commit of a **tag**, `vcs.modified=false`, built with `-trimpath`; the repository is cloned
+and that commit checked out (clean), and rebuilt with the recorded settings only, in a
+scrubbed environment (`GOENV=off`, `GOWORK=off`, own module and build caches, every
+`GO*`/`CGO_*` variable of the caller dropped; only `GOTOOLCHAIN` as recorded). The
+result must be **byte-identical** (SHA-256), the idea of [reproducible Go builds](https://go.dev/blog/rebuild).
+Dependencies are still confirmed by the checksum database; a private dependency not in the
+config is `UNREBUILDABLE`. `REBUILT-OK` is cached by the binary's SHA-256. The rebuild
+timeout is 10 min for `-sumdb`, 90 s inside the hook.
+
+    staletools -install-private github.com/go-tex/measure/harness/cmd/measure@harness/v0.1.0
+
+installs (atomically, into `~/.local/bin`) a build of that tag made with the same rules, and
+verifies it by a second rebuild. Malformed config lines are refused with their line number;
+a config error means no private module is trusted.
 
 Only `VERIFIED` is cached, under `os.UserCacheDir()/staletools/sumdb`, keyed by the
 SHA-256 of the file **content** — an unverified binary is asked again every time, and a
@@ -233,8 +263,9 @@ A `PreToolUse` hook for Bash. It reads the command (no shell is run), finds the 
 it runs from `~/.local/bin` — first word of each simple command, through `env`/`sudo`/
 `bash -c`/pipes/`$( )` — and answers: `MISMATCH` → deny; `UNVERIFIED` → deny
 (*installed before sum.golang.org could verify it; reinstall the verified version*);
-`NOSUM` → allow, reported on stderr. If the hook cannot read (bad input, unreadable file,
-database unreachable) it **allows and says so on stderr**: a refusal must be a verdict.
+`NOSUM` → deny (*no trust anchor*); `REBUILD-MISMATCH` → deny; `UNREBUILDABLE` → deny with
+its reason. If the hook cannot read (bad input, unreadable file, database or repository
+unreachable, rebuild timeout) it **allows and says so on stderr**: a refusal must be a verdict.
 A cache hit costs one read and one SHA-256 of the file (about 12 ms measured).
 
 ## As a library: `sumverify`

@@ -58,8 +58,14 @@ const usage = `staletools — two ways an installed Go tool is not what you thin
 
 usage:
   staletools [-all] [-want go1.27.1] [-releases] [dir...]
-  staletools -sumdb [dir...]    was each binary VERIFIED by sum.golang.org? (default ~/.local/bin)
-  staletools -sumdb-hook        PreToolUse hook: deny a Bash command running an unverified binary
+  staletools -sumdb [dir...]    has each binary a trust anchor? sum.golang.org (VERIFIED), or for a
+                                private module a byte-identical rebuild at a tag (REBUILT-OK)
+  staletools -sumdb-hook        PreToolUse hook: deny a Bash command running a binary with none
+  staletools -install-private <module>/<cmd>@<tag>
+                                build a private module's command from a clean clone at the tag, install it, verify it
+
+The private modules are listed, one prefix per line, in
+<UserConfigDir>/staletools/private-modules (macOS: ~/Library/Application Support).
 
 Two axes, and they are different questions:
 
@@ -107,6 +113,7 @@ func main() {
 	want := fs.String("want", runtime.Version(), "the toolchain to compare against")
 	sums := fs.Bool("sumdb", false, "verify every Go binary against sum.golang.org (tlog-verified); default dir ~/.local/bin")
 	sumsHook := fs.Bool("sumdb-hook", false, "Claude Code PreToolUse hook: deny a Bash command that runs a ~/.local/bin binary sum.golang.org does not confirm")
+	install := fs.String("install-private", "", "build <module>/<cmd>@<tag> of a private module (listed in the private-module config) from a clean clone at the tag, install it into ~/.local/bin and verify it by rebuilding")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
@@ -115,6 +122,9 @@ func main() {
 	}
 	if *sumsHook {
 		os.Exit(sumdbHook(os.Stdin, os.Stdout, os.Stderr))
+	}
+	if *install != "" {
+		os.Exit(installPrivate(*install, os.Stdout, os.Stderr))
 	}
 	if *sums {
 		os.Exit(sumdbCheck(fs.Args(), os.Stdout, os.Stderr))

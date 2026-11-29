@@ -85,7 +85,9 @@ func TestDecide(t *testing.T) {
 	if d := run(info("v1.0.0", "v1.2.9", hGood)); !d.Deny || !strings.Contains(d.Reason, "before sum.golang.org could verify") {
 		t.Fatalf("unverified: %+v", d)
 	}
-	if d := run(info("(devel)", "v1.2.3", hGood)); d.Deny || len(d.Notes) != 1 || !strings.Contains(d.Notes[0], "NOSUM") {
+	// NOSUM was allow+note; with a second anchor for private modules, a binary
+	// that has neither is refused.
+	if d := run(info("(devel)", "v1.2.3", hGood)); !d.Deny || !strings.Contains(d.Reason, "no trust anchor") {
 		t.Fatalf("nosum: %+v", d)
 	}
 	// Cannot read the database at all: the hook allows and says so.

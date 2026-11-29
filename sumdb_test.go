@@ -64,9 +64,10 @@ func TestSumdbCheckExitCodes(t *testing.T) {
 		t.Fatalf("all verified: %d\n%s", code, out)
 	}
 	os.WriteFile(filepath.Join(dir, "wc"), []byte("GO:devel"), 0o755)
-	if code, out := run(); code != 3 || !strings.Contains(out, "NOSUM") {
+	if code, out := run(); code != 1 || !strings.Contains(out, "NOSUM") || !strings.Contains(out, "NOT VERIFIED: [wc]") {
 		t.Fatalf("nosum: %d\n%s", code, out)
 	}
+	os.Remove(filepath.Join(dir, "wc"))
 	os.WriteFile(filepath.Join(dir, "unpub"), []byte("GO:v3.0.0"), 0o755)
 	if code, out := run(); code != 1 || !strings.Contains(out, "NOT VERIFIED: [unpub]") || !strings.Contains(out, "remedy") {
 		t.Fatalf("unverified: %d\n%s", code, out)
