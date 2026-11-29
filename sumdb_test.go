@@ -97,11 +97,12 @@ func TestSumdbUnreadable(t *testing.T) {
 		t.Fatal("verifier built without a cache directory")
 	}
 	var out, errb bytes.Buffer
-	if code := sumdbCheck(nil, &out, &errb); code != 2 {
-		t.Fatalf("no home, no dir: %d", code)
+	if code := sumdbCheck(nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "is not defined") {
+		t.Fatalf("no home, no dir: %d %q", code, errb.String())
 	}
+	errb.Reset()
 	if code := sumdbHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"x"}}`), &out, &errb); code != 0 ||
-		out.Len() != 0 || !strings.Contains(errb.String(), "(allowed)") {
+		out.Len() != 0 || !strings.Contains(errb.String(), "(allowed)") || !strings.Contains(errb.String(), "is not defined") {
 		t.Fatalf("hook without home: %d %q %q", code, out.String(), errb.String())
 	}
 }

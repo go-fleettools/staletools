@@ -17,8 +17,9 @@ import (
 )
 
 func TestParseHookInputBounds(t *testing.T) {
-	if _, err := ParseHookInput(iotest.ErrReader(errors.New("boom"))); err == nil {
-		t.Fatal("read error swallowed")
+	boom := errors.New("boom")
+	if _, err := ParseHookInput(iotest.ErrReader(boom)); !errors.Is(err, boom) {
+		t.Fatalf("read error not reported as itself: %v", err)
 	}
 	// Valid JSON, just too long: only the bound can refuse it.
 	big := `{"tool_name":"Bash","tool_input":{"command":"x"}}` + strings.Repeat(" ", maxStdin)
@@ -87,6 +88,9 @@ func TestOpsRefusals(t *testing.T) {
 		if _, err := db.ops.ReadConfig(n); err == nil || !strings.Contains(err.Error(), "refusing") {
 			t.Errorf("ReadConfig(%q) = %v", n, err)
 		}
+		if _, err := db.ops.ReadCache(n); err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Errorf("ReadCache(%q) = %v", n, err)
+		}
 		if err := db.ops.WriteConfig(n, nil, []byte("x")); err == nil || !strings.Contains(err.Error(), "refusing") {
 			t.Errorf("WriteConfig(%q) = %v", n, err)
 		}
@@ -126,8 +130,8 @@ func TestWriteConfigSemantics(t *testing.T) {
 	}
 	// A config path that is a directory: an error, not a silent overwrite.
 	os.MkdirAll(filepath.Join(o.Dir, "config", "d"), 0o755)
-	if err := o.WriteConfig("d", nil, []byte("x")); err == nil {
-		t.Fatal("wrote over a directory")
+	if err := o.WriteConfig("d", nil, []byte("x")); err == nil || strings.Contains(err.Error(), "rename") {
+		t.Fatalf("a directory at the config path must be refused when READ, not at rename: %v", err)
 	}
 	if _, err := o.ReadConfig("d"); err == nil {
 		t.Fatal("read a directory as config")
@@ -188,8 +192,8 @@ func TestWriteAtomicFailures(t *testing.T) {
 	// parent is a regular file
 	blocker := filepath.Join(dir, "blocker")
 	os.WriteFile(blocker, []byte("x"), 0o644)
-	if err := writeAtomic(filepath.Join(blocker, "sub", "f"), []byte("x")); err == nil {
-		t.Error("MkdirAll under a file succeeded")
+	if err := writeAtomic(filepath.Join(blocker, "sub", "f"), []byte("x")); err == nil || !strings.Contains(err.Error(), "mkdir") {
+		t.Errorf("MkdirAll under a file: %v", err)
 	}
 	// target is a non-empty directory: rename fails and no temp file is left
 	d := filepath.Join(dir, "target")
@@ -233,7 +237,7 @@ func TestVerifyEdges(t *testing.T) {
 	db.known["example.com/dep v1.2.3"] = hGood
 	v := db.verifier(t, info("v1.0.0", "v1.2.3", hGood))
 
-	if _, err := v.Verify(filepath.Join(t.TempDir(), "missing")); err == nil {
+	if _, err := v.Verify(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("missing file not an error")
 	}
 	if r, err := v.Verify(t.TempDir()); err != nil || r.Verdict != NotGo || r.Detail != "not a regular file" {
