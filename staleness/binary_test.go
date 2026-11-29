@@ -140,6 +140,22 @@ func TestScanSortsByNameThenDir(t *testing.T) {
 			t.Fatalf("order: %v, want %v", bins, want)
 		}
 	}
+	// Many directories under ONE name: the order must be total, not lucky.
+	var dirs []string
+	for i := 0; i < 6; i++ {
+		d := t.TempDir()
+		copyFile(t, testExe(t), filepath.Join(d, "same"))
+		dirs = append([]string{d}, dirs...) // handed over newest first
+	}
+	many, err := ScanWith(dirs, ScanOptions{})
+	if err != nil || len(many) != 6 {
+		t.Fatal(many, err)
+	}
+	for i := 1; i < len(many); i++ {
+		if many[i-1].Dir >= many[i].Dir {
+			t.Fatalf("same name, directories out of order: %v", many)
+		}
+	}
 }
 
 func TestScanSkipsAFileItCannotOpen(t *testing.T) {

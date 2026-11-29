@@ -132,14 +132,19 @@ func (p Proxy) one(ctx context.Context, mod string) Release {
 	if len(p.Bases) == 0 {
 		return Release{Mod: mod, Err: errors.New("no usable proxy: GOPROXY names no http(s) proxy")}
 	}
-	if r, ok := p.cached(mod); ok {
-		return r
+	useCache := p.CacheDir != ""
+	if useCache {
+		if r, ok := p.cached(mod); ok {
+			return r
+		}
 	}
 	var lastErr error
 	for _, base := range p.Bases {
 		r, err := p.fetch(ctx, base, mod)
 		if err == nil {
-			p.store(mod, r)
+			if useCache {
+				p.store(mod, r)
+			}
 			return r
 		}
 		lastErr = err
@@ -243,20 +248,14 @@ type cacheEntry struct {
 	Versions []string
 }
 
+// cacheFile is only called with a CacheDir set (see one).
 func (p Proxy) cacheFile(mod string) string {
-	if p.CacheDir == "" {
-		return ""
-	}
 	h := sha256.Sum256([]byte(strings.Join(p.Bases, ",") + "\x00" + mod))
 	return filepath.Join(p.CacheDir, hex.EncodeToString(h[:16])+".json")
 }
 
 func (p Proxy) cached(mod string) (Release, bool) {
-	f := p.cacheFile(mod)
-	if f == "" {
-		return Release{}, false
-	}
-	b, err := os.ReadFile(f)
+	b, err := os.ReadFile(p.cacheFile(mod))
 	if err != nil || len(b) > maxBody {
 		return Release{}, false
 	}
@@ -268,12 +267,9 @@ func (p Proxy) cached(mod string) (Release, bool) {
 }
 
 func (p Proxy) store(mod string, r Release) {
-	f := p.cacheFile(mod)
-	if f == "" {
-		return
-	}
-	b, err := json.Marshal(cacheEntry{Fetched: p.Now(), Latest: r.Latest, Versions: r.Versions})
-	if err != nil || os.MkdirAll(p.CacheDir, 0o700) != nil {
+	// Marshal of this struct cannot fail: strings, a time and a slice of strings.
+	b, _ := json.Marshal(cacheEntry{Fetched: p.Now(), Latest: r.Latest, Versions: r.Versions})
+	if os.MkdirAll(p.CacheDir, 0o700) != nil {
 		return
 	}
 	tmp, err := os.CreateTemp(p.CacheDir, "tmp-*")
@@ -282,7 +278,7 @@ func (p Proxy) store(mod string, r Release) {
 	}
 	_, werr := tmp.Write(b)
 	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), f) != nil {
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), p.cacheFile(mod)) != nil {
 		os.Remove(tmp.Name())
 	}
 }

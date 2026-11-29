@@ -321,15 +321,36 @@ func TestNoCacheDirMeansNothingIsWrittenAnywhere(t *testing.T) {
 	t.Chdir(cwd)
 	f := &fakeProxy{mods: map[string][]string{"example.com/w": {"v1.0.0"}}}
 	p := newProxy(t, f)
-	Latest(context.Background(), []string{"example.com/w"}, p)
-	if ents, _ := os.ReadDir(cwd); len(ents) != 0 {
+	// A fresh, valid entry planted where an empty CacheDir would resolve to.
+	plant := p
+	plant.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	entry := `{"Fetched":"2026-01-01T00:00:00Z","Latest":"v7.0.0","Versions":["v7.0.0"]}`
+	planted := filepath.Base(plant.cacheFile("example.com/w"))
+	if err := os.WriteFile(planted, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := Latest(context.Background(), []string{"example.com/w"}, plant)["example.com/w"]
+	if r.Latest != "v1.0.0" || f.hits.Load() == 0 {
+		t.Errorf("an entry in the working directory was read as a cache: %+v", r)
+	}
+	if ents, _ := os.ReadDir(cwd); len(ents) != 1 || ents[0].Name() != planted {
 		t.Errorf("wrote into the working directory: %v", ents)
 	}
-	if p.cacheFile("m") != "" {
-		t.Error("cacheFile without CacheDir")
-	}
-	if _, ok := p.cached("m"); ok {
-		t.Error("cached without CacheDir")
+}
+
+func TestZeroConcurrencyMeansTheDefaultAndNotADeadlock(t *testing.T) {
+	f := &fakeProxy{mods: map[string][]string{"example.com/z": {"v1.0.0"}}}
+	p := newProxy(t, f)
+	p.Concurrency = 0
+	done := make(chan map[string]Release, 1)
+	go func() { done <- Latest(context.Background(), []string{"example.com/z"}, p) }()
+	select {
+	case got := <-done:
+		if got["example.com/z"].Latest != "v1.0.0" {
+			t.Errorf("%+v", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Latest with Concurrency 0 never returned")
 	}
 }
 

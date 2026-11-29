@@ -157,27 +157,12 @@ func ScanWith(dirs []string, opt ScanOptions) ([]Binary, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			// A directory (or a symlink to one) is not regular, and the
-			// stat below leaves it out.
-			p := filepath.Join(dir, e.Name())
-			real, ok := resolve(p, e, home)
-			if !ok {
-				continue
-			}
-			st, err := os.Stat(real)
-			if err != nil || !st.Mode().IsRegular() || st.Size() > max {
-				continue
-			}
-			f, err := os.Open(real)
+			// A directory (or a symlink to one) is not regular, and
+			// readOne leaves it out, like any file that is not a Go binary.
+			b, err := readOne(filepath.Join(dir, e.Name()), e, dir, home, max)
 			if err != nil {
 				continue
 			}
-			b, err := Read(f, e.Name(), dir)
-			f.Close()
-			if err != nil {
-				continue
-			}
-			b.ModTime, b.Size = st.ModTime(), st.Size()
 			out = append(out, b)
 		}
 	}
@@ -190,22 +175,46 @@ func ScanWith(dirs []string, opt ScanOptions) ([]Binary, error) {
 	return out, nil
 }
 
-// resolve returns the file to open for a directory entry. A symlink is kept
-// only if its fully resolved target stays under home.
-func resolve(p string, e fs.DirEntry, home string) (string, bool) {
-	if e.Type()&fs.ModeSymlink == 0 {
-		return p, true
+var errRefused = errors.New("not a candidate")
+
+// readOne reads one directory entry, or says why it is not a Go binary. Any
+// error means "skip it".
+func readOne(p string, e fs.DirEntry, dir, home string, max int64) (Binary, error) {
+	real, err := resolve(p, e, home)
+	var st fs.FileInfo
+	if err == nil {
+		st, err = os.Stat(real)
 	}
-	if home == "" {
-		return "", false
+	if err != nil || !st.Mode().IsRegular() || st.Size() > max {
+		return Binary{}, errRefused
+	}
+	f, err := os.Open(real)
+	var b Binary
+	if err == nil {
+		b, err = Read(f, e.Name(), dir)
+		f.Close()
+	}
+	if err != nil {
+		return Binary{}, err
+	}
+	b.ModTime, b.Size = st.ModTime(), st.Size()
+	return b, nil
+}
+
+// resolve returns the file to open for a directory entry. A symlink is kept
+// only if its fully resolved target stays under home. With no home,
+// filepath.Rel(".", absolute) is an error, so no symlink survives.
+func resolve(p string, e fs.DirEntry, home string) (string, error) {
+	if e.Type()&fs.ModeSymlink == 0 {
+		return p, nil
 	}
 	t, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		return "", false
+	var rel string
+	if err == nil {
+		rel, err = filepath.Rel(home, t)
 	}
-	rel, err := filepath.Rel(home, t)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
+		return "", errRefused
 	}
-	return t, true
+	return t, nil
 }

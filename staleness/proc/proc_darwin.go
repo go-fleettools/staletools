@@ -9,12 +9,24 @@ import (
 
 // System lists processes through sysctl kern.proc.all and kern.procargs2,
 // without cgo. Read-only.
-func System() Lister { return darwin{max: MaxProcesses} }
+func System() Lister {
+	return darwin{
+		max:   MaxProcesses,
+		kinfo: func() ([]unix.KinfoProc, error) { return unix.SysctlKinfoProcSlice("kern.proc.all") },
+		args:  func(pid int) ([]byte, error) { return unix.SysctlRaw("kern.procargs2", pid) },
+	}
+}
 
-type darwin struct{ max int }
+// darwin carries its two system calls so a test can drive the logic around
+// them: the pid filter, the bound, the unreadable count.
+type darwin struct {
+	max   int
+	kinfo func() ([]unix.KinfoProc, error)
+	args  func(pid int) ([]byte, error)
+}
 
 func (d darwin) List(ctx context.Context) (Listing, error) {
-	kps, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	kps, err := d.kinfo()
 	if err != nil {
 		return Listing{}, err
 	}
@@ -31,7 +43,7 @@ func (d darwin) List(ctx context.Context) (Listing, error) {
 			l.Truncated = true
 			break
 		}
-		buf, err := unix.SysctlRaw("kern.procargs2", pid)
+		buf, err := d.args(pid)
 		exe, ok := execPath(buf)
 		if err != nil || !ok {
 			l.Unreadable++
