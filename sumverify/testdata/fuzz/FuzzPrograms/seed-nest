@@ -1,0 +1,2 @@
+go test fuzz v1
+string("bash -c 'bash -c \"bash -c \\\"bash -c x\\\"\"' ; env -- ~/.local/bin/x \\")

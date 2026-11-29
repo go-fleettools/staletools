@@ -82,12 +82,15 @@ would train people to skip the section.
 go install github.com/go-fleettools/staletools@latest
 ```
 
-No dependencies: `debug/buildinfo` is in the standard library.
+Dependencies: `golang.org/x/sys`, and `golang.org/x/mod` for `-sumdb` (the
+tlog-verifying checksum-database client). `debug/buildinfo` is the standard library.
 
 ## Usage
 
 ```
 staletools [-all] [-want go1.27.1] [-releases] [dir...]
+staletools -sumdb [dir...]
+staletools -sumdb-hook            # Claude Code PreToolUse hook, JSON on stdin
 ```
 
 With no directory it looks at `$GOBIN` (or `$GOPATH/bin`, or `~/go/bin`) and
@@ -186,6 +189,61 @@ the [GOPROXY protocol](https://go.dev/ref/mod#goproxy-protocol) (`@v/list`, `@la
 machine is shared with Renovate and is exhaustible. Answers are cached on disk for six
 hours (one request per module per 6 h), at most four run at once, and `GOPROXY=direct`
 or `off` means *not measured*, never a fall-back to a VCS host.
+
+## `-sumdb` — was the binary on PATH verified by sum.golang.org?
+
+    staletools -sumdb            # default ~/.local/bin
+
+On 2026-11-29 sum.golang.org answered 404 for a fresh tag and an install was made with
+`GONOSUMDB` set: an **unverified binary on PATH that every session runs**. A deny rule on
+the *spelling* of that variable is bypassable (an `export` in a script, a program's exec
+environment, `go env -w`, string concatenation). This checks the **result**: a Go binary
+records the `h1:` zip hash of its main module and every dependency
+(`debug/buildinfo`); each is looked up in the checksum database through
+[`golang.org/x/mod/sumdb`](https://pkg.go.dev/golang.org/x/mod/sumdb)'s `Client`, which
+verifies the signed tree head with the built-in `sum.golang.org` key and the record's
+inclusion in the Merkle tree ([design](https://go.dev/design/25530-sumdb)) — a plain GET
+of the record would only believe the transport. No environment variable, flag or
+`GOPROXY` can change the database or the key.
+
+| verdict | meaning |
+|---|---|
+| `VERIFIED` | every module's `h1:` is confirmed by the database |
+| `MISMATCH` | the database holds a *different* hash for a module version: built from other bytes than the published ones |
+| `UNVERIFIED` | not confirmed: 404/410 (not yet published), unreachable, misbehaving, or a dependency with no recorded hash. **An unreadable answer is never VERIFIED** |
+| `NOSUM` | built from a working tree (main module `(devel)`, or a VCS pseudo-version with no recorded sum): nothing published to compare |
+| `NOTGO` | not a Go binary (counted, not listed) |
+
+| exit | |
+|---|---|
+| `0` | every Go binary `VERIFIED` |
+| `1` | a `MISMATCH`, `UNVERIFIED` or unreadable one (named, with the remedy `GOBIN=<dir> go install <path>@<version>` once the database answers — never `GONOSUMDB`), or no Go binary found |
+| `3` | nothing worse than `NOSUM` |
+| `2` | refused: a directory that cannot be read |
+
+Only `VERIFIED` is cached, under `os.UserCacheDir()/staletools/sumdb`, keyed by the
+SHA-256 of the file **content** — an unverified binary is asked again every time, and a
+changed byte never inherits a verdict. The client's own tile and tree-head cache lives
+beside it. Responses are bounded (1 MiB), file names cannot leave the cache, files over
+512 MiB are not hashed.
+
+### `-sumdb-hook`
+
+A `PreToolUse` hook for Bash. It reads the command (no shell is run), finds the programs
+it runs from `~/.local/bin` — first word of each simple command, through `env`/`sudo`/
+`bash -c`/pipes/`$( )` — and answers: `MISMATCH` → deny; `UNVERIFIED` → deny
+(*installed before sum.golang.org could verify it; reinstall the verified version*);
+`NOSUM` → allow, reported on stderr. If the hook cannot read (bad input, unreadable file,
+database unreachable) it **allows and says so on stderr**: a refusal must be a verdict.
+A cache hit costs one read and one SHA-256 of the file (about 12 ms measured).
+
+## As a library: `sumverify`
+
+```go
+v := &sumverify.Verifier{Source: sumverify.NewDBSource(sumverify.NewOps(dir)), CacheDir: dir}
+r, err := v.Verify("/path/to/binary")   // r.Verdict, r.Bad, r.Detail
+d := v.Decide(command, binDir, home)    // the hook's policy: d.Deny, d.Reason
+```
 
 ## As a library: `staleness`
 
