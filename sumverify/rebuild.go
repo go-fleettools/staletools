@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,6 +60,20 @@ type Rebuilder struct {
 	Go string
 	// Timeout bounds one rebuild; 0 means DefaultRebuildTimeout.
 	Timeout time.Duration
+	// Fault is a seam for tests: it is asked before each filesystem step named by
+	// op and a non-nil answer is that step's failure, so the failure handling of
+	// steps that cannot be made to fail for real is exercised too.
+	Fault func(op string) error
+}
+
+// do runs one step, unless the Fault seam fails it first.
+func (r *Rebuilder) do(op string, step func() error) error {
+	if r.Fault != nil {
+		if err := r.Fault(op); err != nil {
+			return err
+		}
+	}
+	return step()
 }
 
 func (r *Rebuilder) url(prefix string) string {
@@ -256,11 +271,14 @@ var unreachableRE = regexp.MustCompile(`(?i)could not resolve host|connection re
 
 // clone makes a fresh clone of url under a new work directory and returns it.
 func (r *Rebuilder) clone(ctx context.Context, url string) (string, error) {
-	if err := os.MkdirAll(filepath.Join(r.Dir, "work"), 0o700); err != nil {
+	if err := r.do("mkdirwork", func() error { return os.MkdirAll(filepath.Join(r.Dir, "work"), 0o700) }); err != nil {
 		return "", err
 	}
-	work, err := os.MkdirTemp(filepath.Join(r.Dir, "work"), "clone-*")
-	if err != nil {
+	var work string
+	if err := r.do("mkdirtemp", func() (err error) {
+		work, err = os.MkdirTemp(filepath.Join(r.Dir, "work"), "clone-*")
+		return err
+	}); err != nil {
 		return "", err
 	}
 	dest := filepath.Join(work, "repo")
@@ -282,12 +300,24 @@ func (e *cloneError) Unwrap() error { return e.err }
 
 // checkout detaches the clone at rev and checks that it is exactly that commit
 // with a clean tree: anything else stamps vcs.modified=true into the rebuild.
-func checkout(ctx context.Context, repo, rev string) error {
-	env := gitEnv()
-	if out, err := run(ctx, repo, env, "git", "-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false",
-		"checkout", "--quiet", "--detach", rev); err != nil {
-		return fmt.Errorf("checkout %s: %w: %s", rev, err, out)
+func (r *Rebuilder) checkout(ctx context.Context, repo, rev string) error {
+	if err := r.do("checkout", func() error {
+		if out, err := run(ctx, repo, gitEnv(), "git", "-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false",
+			"checkout", "--quiet", "--detach", rev); err != nil {
+			return fmt.Errorf("checkout %s: %w: %s", rev, err, out)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
+	return cleanAt(ctx, repo, rev)
+}
+
+// cleanAt checks that HEAD is exactly rev (a full object name, not an
+// abbreviation or a ref) and that the tree is clean: anything else stamps
+// vcs.modified=true into the rebuild.
+func cleanAt(ctx context.Context, repo, rev string) error {
+	env := gitEnv()
 	var head limitedBuffer
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
 	cmd.Dir, cmd.Env, cmd.Stdout = repo, env, &head
@@ -303,15 +333,14 @@ func checkout(ctx context.Context, repo, rev string) error {
 	return nil
 }
 
-// isTagCommit reports whether rev is the commit of at least one tag.
-func isTagCommit(ctx context.Context, repo, rev string) (bool, error) {
+// isTagCommit reports whether rev is the commit of at least one tag; a repository
+// that cannot be asked has no tag to show.
+func isTagCommit(ctx context.Context, repo, rev string) bool {
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", "tag", "--points-at", rev)
 	cmd.Dir, cmd.Env, cmd.Stdout = repo, gitEnv(), &out
-	if err := cmd.Run(); err != nil {
-		return false, err
-	}
-	return strings.TrimSpace(out.String()) != "", nil
+	err := cmd.Run()
+	return err == nil && strings.TrimSpace(out.String()) != ""
 }
 
 // moduleDir finds the directory of the main module inside the clone: its path
@@ -402,14 +431,10 @@ func (r *Rebuilder) Rebuild(bi *debug.BuildInfo, prefix, sha string) (res Rebuil
 	}
 	defer os.RemoveAll(filepath.Dir(repo))
 
-	if err := checkout(ctx, repo, rev); err != nil {
+	if err := r.checkout(ctx, repo, rev); err != nil {
 		return RebuildResult{Detail: err.Error() + " (is " + rev + " in " + r.url(prefix) + "?)"}
 	}
-	tagged, err := isTagCommit(ctx, repo, rev)
-	if err != nil {
-		return RebuildResult{Detail: "cannot list tags: " + err.Error()}
-	}
-	if !tagged {
+	if !isTagCommit(ctx, repo, rev) {
 		return RebuildResult{Detail: "vcs.revision " + rev[:12] + " is not the commit of any tag of " + prefix + ": a branch commit has no review point to trust"}
 	}
 	mdir, err := moduleDir(repo, prefix, bi.Main.Path)
@@ -422,13 +447,13 @@ func (r *Rebuilder) Rebuild(bi *debug.BuildInfo, prefix, sha string) (res Rebuil
 	if err := r.build(ctx, mdir, pkg, out, bi.GoVersion, plan); err != nil {
 		return RebuildResult{Detail: "build failed: " + err.Error() + " (a private dependency not in the config cannot be fetched without relaxing sum.golang.org)"}
 	}
-	got, err := fileSHA(out)
-	if err != nil {
+	var got string
+	if err := r.do("hash", func() (err error) { got, err = fileSHA(out); return err }); err != nil {
 		return RebuildResult{Detail: err.Error()}
 	}
 	if got != sha {
-		return RebuildResult{Mismatch: true, Detail: fmt.Sprintf("rebuilding %s at %s with %s gives %s, the installed file is %s",
-			bi.Path, rev[:12], bi.GoVersion, got[:16], sha[:16])}
+		return RebuildResult{Mismatch: true, Detail: fmt.Sprintf("rebuilding %s at %s with %s gives %.16s, the installed file is %.16s",
+			bi.Path, rev[:12], bi.GoVersion, got, sha)}
 	}
 	return RebuildResult{OK: true, Detail: fmt.Sprintf("rebuilt %s at %s with %s: identical", bi.Path, rev[:12], bi.GoVersion)}
 }
@@ -458,7 +483,7 @@ func (r *Rebuilder) Install(cfg *PrivateConfig, pkgPath, tag, binDir string) (st
 	if err := cmd.Run(); err != nil || !revRE.MatchString(revOut.String()) {
 		return "", fmt.Errorf("%s has no tag %q", prefix, tag)
 	}
-	if err := checkout(ctx, repo, revOut.String()); err != nil {
+	if err := r.checkout(ctx, repo, revOut.String()); err != nil {
 		return "", err
 	}
 
@@ -468,7 +493,7 @@ func (r *Rebuilder) Install(cfg *PrivateConfig, pkgPath, tag, binDir string) (st
 		return "", fmt.Errorf("package %q leaves the repository", pkgPath)
 	}
 	mdir, pkg := "", ""
-	for d := rel; ; d = path.Dir(d) {
+	for _, d := range ancestors(rel) {
 		dir := filepath.Join(repo, filepath.FromSlash(d))
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			mdir, pkg = dir, "./"+strings.TrimPrefix(strings.TrimPrefix(rel, d), "/")
@@ -477,9 +502,9 @@ func (r *Rebuilder) Install(cfg *PrivateConfig, pkgPath, tag, binDir string) (st
 			}
 			break
 		}
-		if d == "." || d == "" {
-			return "", fmt.Errorf("no go.mod at or above %s in %s", rel, prefix)
-		}
+	}
+	if mdir == "" {
+		return "", fmt.Errorf("no go.mod at or above %s in %s", rel, prefix)
 	}
 
 	out := filepath.Join(filepath.Dir(repo), "built")
@@ -490,38 +515,56 @@ func (r *Rebuilder) Install(cfg *PrivateConfig, pkgPath, tag, binDir string) (st
 		return "", err
 	}
 	// Rebuild is then asked of the installed file, with the toolchain it records.
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	if err := r.do("mkdirbin", func() error { return os.MkdirAll(binDir, 0o755) }); err != nil {
 		return "", err
 	}
 	dest := filepath.Join(binDir, path.Base(pkgPath))
-	data, err := os.ReadFile(out)
-	if err != nil {
+	var data []byte
+	if err := r.do("readbuilt", func() (err error) { data, err = os.ReadFile(out); return err }); err != nil {
 		return "", err
 	}
-	if err := writeExecutable(dest, data); err != nil {
+	if err := r.writeExecutable(dest, data); err != nil {
 		return "", err
 	}
 	return dest, nil
 }
 
+// ancestors lists rel and each directory above it, ending with "." (rel "" is
+// the repository root alone).
+func ancestors(rel string) []string {
+	out := []string{rel}
+	for d := rel; d != "." && d != ""; {
+		d = path.Dir(d)
+		out = append(out, d)
+	}
+	return out
+}
+
 // writeExecutable replaces dest atomically with an executable file.
-func writeExecutable(dest string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(dest), ".install-*")
-	if err != nil {
+func (r *Rebuilder) writeExecutable(dest string, data []byte) error {
+	// The name is chosen here, not read back from the file, so no step needs
+	// the handle of a step that may have failed.
+	name := filepath.Join(filepath.Dir(dest), ".install-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	var f *os.File
+	if err := r.do("createtemp", func() (err error) {
+		f, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		return err
+	}); err != nil {
 		return err
 	}
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		os.Remove(f.Name())
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(f.Name(), 0o755); err != nil {
-		os.Remove(f.Name())
+	if err := r.do("write", func() error {
+		_, werr := f.Write(data)
+		return errors.Join(werr, f.Close())
+	}); err != nil {
+		os.Remove(name)
 		return err
 	}
-	if err := os.Rename(f.Name(), dest); err != nil {
-		os.Remove(f.Name())
+	if err := r.do("chmod", func() error { return os.Chmod(name, 0o755) }); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := r.do("rename", func() error { return os.Rename(name, dest) }); err != nil {
+		os.Remove(name)
 		return err
 	}
 	return nil

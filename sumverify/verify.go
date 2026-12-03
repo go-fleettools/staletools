@@ -24,12 +24,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb"
@@ -169,9 +171,28 @@ func (v *Verifier) Verify(path string) (Result, error) {
 	return v.verifyOpen(path, f)
 }
 
+// statOrIrregular is f.Stat, except that a failed Stat answers a non-nil,
+// irregular FileInfo beside the error, so that no caller can dereference nil.
+func statOrIrregular(f *os.File) (fs.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
+		st = irregular{}
+	}
+	return st, err
+}
+
+type irregular struct{}
+
+func (irregular) Name() string       { return "" }
+func (irregular) Size() int64        { return 0 }
+func (irregular) Mode() fs.FileMode  { return fs.ModeIrregular }
+func (irregular) ModTime() time.Time { return time.Time{} }
+func (irregular) IsDir() bool        { return false }
+func (irregular) Sys() any           { return nil }
+
 func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
 	r := Result{Path: path}
-	st, err := f.Stat()
+	st, err := statOrIrregular(f)
 	if err != nil {
 		return r, err
 	}
@@ -354,11 +375,13 @@ func (v *Verifier) verifyPrivate(r Result, bi *debug.BuildInfo, prefix string) R
 		}
 		return r
 	}
-	if v.Rebuilder == nil {
-		r.Verdict, r.Detail = Unrebuildable, "no rebuilder configured"
-		return r
+	var rebuilder interface {
+		Rebuild(*debug.BuildInfo, string, string) RebuildResult
+	} = noRebuilder{}
+	if v.Rebuilder != nil {
+		rebuilder = v.Rebuilder
 	}
-	rb := v.Rebuilder.Rebuild(bi, prefix, r.SHA)
+	rb := rebuilder.Rebuild(bi, prefix, r.SHA)
 	r.Detail = rb.Detail
 	switch {
 	case rb.OK:
@@ -372,6 +395,14 @@ func (v *Verifier) verifyPrivate(r Result, bi *debug.BuildInfo, prefix string) R
 		r.Verdict = Unrebuildable
 	}
 	return r
+}
+
+// noRebuilder stands in when a Verifier has none: nothing is rebuilt, so
+// nothing is confirmed.
+type noRebuilder struct{}
+
+func (noRebuilder) Rebuild(*debug.BuildInfo, string, string) RebuildResult {
+	return RebuildResult{Detail: "no rebuilder configured"}
 }
 
 // modules lists the main module and dependencies as the checksum database must

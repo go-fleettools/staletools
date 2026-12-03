@@ -1,6 +1,8 @@
 package sumverify
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,12 @@ github.com/go-tex/measure
 		"/abs/path/repo",                      // a path
 		"github.com/go-tex/measure?x=1",       // a query
 		strings.Repeat("a", 300) + ".com/b/c", // too long
+		"example.com/onlyowner",               // two elements, not a github host
+		"example.com/o/r\x7f",                 // a control character
+		"example.com\\o/r",                    // a backslash
+		"example.com/o/r:x",                   // a colon
+		"example.com/o/r.",                    // a dot at the end
+		"example..com/o/r",                    // an empty host label
 	} {
 		if _, err := ParsePrivateConfig(strings.NewReader("github.com/ok/ok\n" + bad + "\n")); err == nil {
 			t.Errorf("%q accepted", bad)
@@ -42,6 +50,13 @@ github.com/go-tex/measure
 	}
 	if _, err := ParsePrivateConfig(strings.NewReader(strings.Repeat("#", maxConfigBytes+1))); err == nil {
 		t.Error("oversized config accepted")
+	}
+	// many short comment lines: only the size bound refuses them
+	if _, err := ParsePrivateConfig(strings.NewReader(strings.Repeat("#\n", maxConfigBytes/2+1))); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Errorf("oversized config of short lines: %v", err)
+	}
+	if _, err := ParsePrivateConfig(strings.NewReader(strings.Repeat("#\n", maxConfigBytes/2))); err != nil {
+		t.Errorf("a config of exactly the limit: %v", err)
 	}
 	var many strings.Builder
 	for i := 0; i <= maxConfigLines; i++ {
@@ -69,6 +84,15 @@ func TestLoadPrivateConfig(t *testing.T) {
 	}
 	if _, err := LoadPrivateConfig(dir); err == nil {
 		t.Fatal("a directory read as a config")
+	}
+	// a file that cannot be opened is an error, not "no config"
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadPrivateConfig(p); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("unreadable config: %v", err)
+		}
 	}
 }
 

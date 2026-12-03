@@ -1,7 +1,6 @@
 package sumverify
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -47,10 +46,8 @@ func ParsePrivateConfig(r io.Reader) (*PrivateConfig, error) {
 	}
 	var c PrivateConfig
 	seen := map[string]bool{}
-	sc := bufio.NewScanner(strings.NewReader(string(data)))
-	sc.Buffer(make([]byte, 0, 4096), maxConfigBytes)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Text()
+	for n, line := range strings.Split(string(data), "\n") {
+		n++
 		if i := strings.IndexByte(line, '#'); i >= 0 {
 			line = line[:i]
 		}
@@ -69,9 +66,6 @@ func ParsePrivateConfig(r io.Reader) (*PrivateConfig, error) {
 			c.Prefixes = append(c.Prefixes, line)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
 	return &c, nil
 }
 
@@ -82,11 +76,9 @@ func checkPrefix(p string) error {
 	if len(p) > maxConfigLine {
 		return errors.New("line too long")
 	}
-	for _, r := range p {
-		if r <= ' ' || r == 0x7f || r == '@' || r == '\\' || r == '?' || r == '#' || r == ':' {
-			return fmt.Errorf("%q: character %q not allowed", p, r)
-		}
-	}
+	// Whitespace, '@', ':', '\\', '?' and control characters are all refused by
+	// module.CheckPath below ('#' starts a comment, so it never reaches here);
+	// TestParsePrivateConfig holds each of them.
 	// module.CheckPath accepts "a..b" in the host; a clone URL with an empty
 	// DNS label is nobody's repository (found by the fuzzer).
 	if strings.Contains(p, "..") || strings.HasSuffix(p, ".") {
@@ -109,10 +101,10 @@ func checkPrefix(p string) error {
 // no private module is trusted.
 func LoadPrivateConfig(path string) (*PrivateConfig, error) {
 	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return &PrivateConfig{}, nil
-	}
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &PrivateConfig{}, nil
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -123,11 +115,12 @@ func LoadPrivateConfig(path string) (*PrivateConfig, error) {
 // itself or a path below it (with the slash, so "github.com/a/bc" does not
 // belong to "github.com/a/b"). The longest wins.
 func (c *PrivateConfig) Match(modPath string) (string, bool) {
-	if c == nil {
-		return "", false
+	var prefixes []string
+	if c != nil {
+		prefixes = c.Prefixes
 	}
 	best := ""
-	for _, p := range c.Prefixes {
+	for _, p := range prefixes {
 		if (modPath == p || strings.HasPrefix(modPath, p+"/")) && len(p) > len(best) {
 			best = p
 		}
