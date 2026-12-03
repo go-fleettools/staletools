@@ -287,17 +287,21 @@ func TestPlanRefusesWhatARebuildMustNotReplay(t *testing.T) {
 		return err
 	}
 	for name, s := range map[string]debug.BuildSetting{
-		"linker output path":     {Key: "-ldflags", Value: "-o=/tmp/x"},
-		"linker output, spaced":  {Key: "-ldflags", Value: "-s -o /tmp/x"},
-		"external link":          {Key: "-ldflags", Value: "-linkmode=external"},
-		"compiler output":        {Key: "-gcflags", Value: "all=-o=/tmp/x"},
-		"assembler output":       {Key: "-asmflags", Value: "-o=/tmp/x"},
-		"c-shared build":         {Key: "-buildmode", Value: "c-shared"},
-		"gccgo":                  {Key: "-compiler", Value: "gccgo"},
-		"linker flags through C": {Key: "CGO_LDFLAGS", Value: "-fuse-ld=/x"},
-		"compiler flags for C":   {Key: "CGO_CFLAGS", Value: "-x"},
-		"cgo switch with junk":   {Key: "CGO_ENABLED", Value: "2"},
-		"dangling -X":            {Key: "-ldflags", Value: "-X"},
+		"linker output path":      {Key: "-ldflags", Value: "-o=/tmp/x"},
+		"linker output, spaced":   {Key: "-ldflags", Value: "-s -o /tmp/x"},
+		"external link":           {Key: "-ldflags", Value: "-linkmode=external"},
+		"compiler output":         {Key: "-gcflags", Value: "all=-o=/tmp/x"},
+		"assembler output":        {Key: "-asmflags", Value: "-o=/tmp/x"},
+		"c-shared build":          {Key: "-buildmode", Value: "c-shared"},
+		"gccgo":                   {Key: "-compiler", Value: "gccgo"},
+		"linker flags through C":  {Key: "CGO_LDFLAGS", Value: "-fuse-ld=/x"},
+		"compiler flags for C":    {Key: "CGO_CFLAGS", Value: "-x"},
+		"cgo switch with junk":    {Key: "CGO_ENABLED", Value: "2"},
+		"dangling -X":             {Key: "-ldflags", Value: "-X"},
+		"a program named in tags": {Key: "-tags", Value: "x,extld"},
+		"toolexec in tags":        {Key: "-tags", Value: "toolexec"},
+		"extar in tags":           {Key: "-tags", Value: "extar"},
+		"exec in tags":            {Key: "-tags", Value: "-exec"},
 	} {
 		if err := plan(s); err == nil {
 			t.Errorf("%s accepted", name)
