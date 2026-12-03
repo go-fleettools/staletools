@@ -245,7 +245,7 @@ Dependencies are still confirmed by the checksum database; a private dependency 
 config is `UNREBUILDABLE`. `REBUILT-OK` is cached by the binary's SHA-256. The rebuild
 timeout is 10 min for `-sumdb`, 15 s inside the hook (under the hook's own 20 s limit). Only
 a replayed setting from an allowlist is accepted: `-ldflags` of `-s -w -X importpath.name=value`, `-gcflags`/`-asmflags`
-of `-N -l -B` (no quotes or backslashes in any), `-buildmode` exe/pie, `-compiler` gc, and
+of `-N -l -B` (no quotes or backslashes in these three), `-buildmode` exe/pie, `-compiler` gc, `-tags`, `-race`, `-msan`, `-asan`, and
 the environment keys `GOOS GOARCH GOAMD64 GOARM GOARM64 GO386 GOMIPS GOMIPS64 GOPPC64 GORISCV64
 GOWASM GOEXPERIMENT GOFIPS140 CGO_ENABLED` (the last as 0 or 1); anything else
 (`-o`, external linking, `CGO_LDFLAGS`...) is `UNREBUILDABLE`, because the settings come
@@ -257,7 +257,7 @@ installs (atomically, into `~/.local/bin`) a build of that tag made with the sam
 verifies it by a second rebuild. Malformed config lines are refused with their line number;
 a config error means no private module is trusted.
 
-Only `VERIFIED` is cached, under `os.UserCacheDir()/staletools/sumdb`, keyed by the
+Only `VERIFIED` and `REBUILT-OK` are cached, under `os.UserCacheDir()/staletools/sumdb`, keyed by the
 SHA-256 of the file **content** — an unverified binary is asked again every time, and a
 changed byte never inherits a verdict. The client's own tile and tree-head cache lives
 beside it. Responses are bounded (1 MiB), file names cannot leave the cache, files over
