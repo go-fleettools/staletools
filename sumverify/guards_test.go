@@ -299,6 +299,7 @@ func TestPlanRefusesWhatARebuildMustNotReplay(t *testing.T) {
 		"cgo switch with junk":    {Key: "CGO_ENABLED", Value: "2"},
 		"dangling -X":             {Key: "-ldflags", Value: "-X"},
 		"quote hiding a -o":       {Key: "-ldflags", Value: "-X 'main.v=c'-o=/tmp/x"},
+		"quote inside an X value": {Key: "-ldflags", Value: "-X main.v='c'-o=/tmp/x"},
 		"backslash":               {Key: "-ldflags", Value: `-X main.v=c\ -o=/tmp/x`},
 		"-X without a value":      {Key: "-ldflags", Value: "-X main.v"},
 		"-X= without a value":     {Key: "-ldflags", Value: "-X=junk"},
