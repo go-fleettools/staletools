@@ -244,8 +244,10 @@ result must be **byte-identical** (SHA-256), the idea of [reproducible Go builds
 Dependencies are still confirmed by the checksum database; a private dependency not in the
 config is `UNREBUILDABLE`. `REBUILT-OK` is cached by the binary's SHA-256. The rebuild
 timeout is 10 min for `-sumdb`, 15 s inside the hook (under the hook's own 20 s limit). Only
-a replayed setting from an allowlist is accepted: `-ldflags` of `-s -w -X`, `-gcflags`/`-asmflags`
-of `-N -l -B`, `-buildmode` exe/pie, `-compiler` gc, and `CGO_ENABLED` alone; anything else
+a replayed setting from an allowlist is accepted: `-ldflags` of `-s -w -X importpath.name=value`, `-gcflags`/`-asmflags`
+of `-N -l -B` (no quotes or backslashes in any), `-buildmode` exe/pie, `-compiler` gc, and
+the environment keys `GOOS GOARCH GOAMD64 GOARM GOARM64 GO386 GOMIPS GOMIPS64 GOPPC64 GORISCV64
+GOWASM GOEXPERIMENT GOFIPS140 CGO_ENABLED` (the last as 0 or 1); anything else
 (`-o`, external linking, `CGO_LDFLAGS`...) is `UNREBUILDABLE`, because the settings come
 from the file being judged and judging it must not run what it chose.
 

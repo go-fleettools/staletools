@@ -115,6 +115,8 @@ var (
 	envKeyRE    = regexp.MustCompile(`^(CGO_[A-Z]+|GO[A-Z0-9]+)$`)
 	tagRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+/-]*$`)
 	majorRE     = regexp.MustCompile(`^v[0-9]+$`)
+	// -X importpath.name=value, the one form of -X the linker takes.
+	xRE = regexp.MustCompile(`^[A-Za-z0-9_./-]+\.[A-Za-z0-9_]+=\S*$`)
 )
 
 // notRecorded lists the settings that are the build's own outputs or derived
@@ -123,16 +125,14 @@ func notRecorded(k string) bool {
 	return strings.HasPrefix(k, "vcs") || k == "DefaultGODEBUG"
 }
 
-// Environment variables that relax what the go command checks, or redirect
-// where it looks, and so must never reach the rebuild; a recorded setting that
-// names one is refused rather than replayed.
-var forbiddenEnv = map[string]bool{
-	"GOFLAGS": true, "GOPROXY": true, "GOSUMDB": true, "GONOSUMDB": true,
-	"GONOSUMCHECK": true, "GOPRIVATE": true, "GOINSECURE": true, "GONOPROXY": true,
-	"GOENV": true, "GOTOOLCHAIN": true, "GOWORK": true, "GOMODCACHE": true,
-	"GOCACHE": true, "GOPATH": true, "GOROOT": true, "GOVCS": true, "GOBIN": true,
-	"GODEBUG": true, "GOTMPDIR": true, "GOCACHEPROG": true, "GOTELEMETRY": true,
-	"GOTELEMETRYDIR": true, "GOAUTH": true,
+// The ONLY environment variables a recorded setting may set for the rebuild:
+// the target and the code-generation choices the go command itself records.
+// Anything else (GOFLAGS, GOPROXY, GOSUMDB, GO111MODULE, CGO_LDFLAGS...) relaxes
+// what the go command checks or redirects where it looks, and is refused.
+var replayedEnv = map[string]bool{
+	"GOOS": true, "GOARCH": true, "GOAMD64": true, "GOARM": true, "GOARM64": true,
+	"GO386": true, "GOMIPS": true, "GOMIPS64": true, "GOPPC64": true, "GORISCV64": true,
+	"GOWASM": true, "GOEXPERIMENT": true, "GOFIPS140": true, "CGO_ENABLED": true,
 }
 
 // flagSettings are the recorded build flags that are replayed.
@@ -158,6 +158,13 @@ func runsAProgram(v string) bool {
 // linker -o writes a file wherever the user can, an external link runs a
 // C toolchain the environment can redirect, gccgo is another program.
 func unsafeFlag(k, v string) bool {
+	// The go command splits these values with cmd/internal/quoted.Split, which
+	// honours quotes and backslashes; strings.Fields does not. Any quoting
+	// would make the two disagree about where a word ends (-X 'a=b'-o=/x), so
+	// a value with a quote or a backslash is outside the allowlist.
+	if (k == "-ldflags" || k == "-gcflags" || k == "-asmflags") && strings.ContainsAny(v, `'"\`) {
+		return true
+	}
 	switch k {
 	case "-buildmode":
 		return v != "exe" && v != "pie"
@@ -167,8 +174,9 @@ func unsafeFlag(k, v string) bool {
 		toks := strings.Fields(v)
 		for i := 0; i < len(toks); i++ {
 			switch t := toks[i]; {
-			case t == "-s" || t == "-w" || t == "-linkmode=internal" || strings.HasPrefix(t, "-X="):
-			case t == "-X" && i+1 < len(toks):
+			case t == "-s" || t == "-w" || t == "-linkmode=internal":
+			case strings.HasPrefix(t, "-X=") && xRE.MatchString(t[len("-X="):]):
+			case t == "-X" && i+1 < len(toks) && xRE.MatchString(toks[i+1]):
 				i++
 			default:
 				return true
@@ -221,9 +229,10 @@ func planFromSettings(bi *debug.BuildInfo) (buildPlan, error) {
 			}
 			p.flags = append(p.flags, k+"="+v)
 		case envKeyRE.MatchString(k):
-			// CGO_CFLAGS, CGO_LDFLAGS... reach the C toolchain (-fuse-ld=<program>):
-			// only the switch itself is replayed.
-			if forbiddenEnv[k] || (strings.HasPrefix(k, "CGO_") && (k != "CGO_ENABLED" || (v != "0" && v != "1"))) {
+			// CGO_LDFLAGS reaches the C toolchain (-fuse-ld=<program>) and GOFLAGS
+			// & co. relax the go command: only the allowlist is replayed, and the
+			// cgo switch only as 0 or 1.
+			if !replayedEnv[k] || (k == "CGO_ENABLED" && v != "0" && v != "1") {
 				return p, fmt.Errorf("build setting %s is not one a rebuild replays", k)
 			}
 			p.env = append(p.env, k+"="+v)

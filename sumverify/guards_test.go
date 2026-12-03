@@ -298,6 +298,13 @@ func TestPlanRefusesWhatARebuildMustNotReplay(t *testing.T) {
 		"compiler flags for C":    {Key: "CGO_CFLAGS", Value: "-x"},
 		"cgo switch with junk":    {Key: "CGO_ENABLED", Value: "2"},
 		"dangling -X":             {Key: "-ldflags", Value: "-X"},
+		"quote hiding a -o":       {Key: "-ldflags", Value: "-X 'main.v=c'-o=/tmp/x"},
+		"backslash":               {Key: "-ldflags", Value: `-X main.v=c\ -o=/tmp/x`},
+		"-X without a value":      {Key: "-ldflags", Value: "-X main.v"},
+		"-X= without a value":     {Key: "-ldflags", Value: "-X=junk"},
+		"module mode switch":      {Key: "GO111MODULE", Value: "off"},
+		"flags from the file":     {Key: "GOFLAGS", Value: "-mod=mod"},
+		"proxy from the file":     {Key: "GOPROXY", Value: "off"},
 		"a program named in tags": {Key: "-tags", Value: "x,extld"},
 		"toolexec in tags":        {Key: "-tags", Value: "toolexec"},
 		"extar in tags":           {Key: "-tags", Value: "extar"},
@@ -315,6 +322,9 @@ func TestPlanRefusesWhatARebuildMustNotReplay(t *testing.T) {
 		"pie":             {Key: "-buildmode", Value: "pie"},
 		"cgo off":         {Key: "CGO_ENABLED", Value: "0"},
 		"cgo on":          {Key: "CGO_ENABLED", Value: "1"},
+		"target":          {Key: "GOARCH", Value: "arm64"},
+		"experiment":      {Key: "GOEXPERIMENT", Value: "greenteagc"},
+		"x with equals":   {Key: "-ldflags", Value: "-X=main.v=1"},
 		"tags":            {Key: "-tags", Value: "a,b"},
 	} {
 		if err := plan(s); err != nil {
