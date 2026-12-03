@@ -153,6 +153,38 @@ func runsAProgram(v string) bool {
 	return false
 }
 
+// unsafeFlag reports a recorded flag value outside what a rebuild replays.
+// The values are chosen by the file being judged, so they are an ALLOWLIST: a
+// linker -o writes a file wherever the user can, an external link runs a
+// C toolchain the environment can redirect, gccgo is another program.
+func unsafeFlag(k, v string) bool {
+	switch k {
+	case "-buildmode":
+		return v != "exe" && v != "pie"
+	case "-compiler":
+		return v != "gc"
+	case "-ldflags":
+		toks := strings.Fields(v)
+		for i := 0; i < len(toks); i++ {
+			switch t := toks[i]; {
+			case t == "-s" || t == "-w" || t == "-linkmode=internal" || strings.HasPrefix(t, "-X="):
+			case t == "-X" && i+1 < len(toks):
+				i++
+			default:
+				return true
+			}
+		}
+	case "-gcflags", "-asmflags":
+		toks := strings.Fields(strings.TrimPrefix(v, "all="))
+		for _, t := range toks {
+			if t != "-N" && t != "-l" && t != "-B" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // buildPlan is what a rebuild replays.
 type buildPlan struct {
 	env   []string // KEY=VALUE from the recorded settings
@@ -177,6 +209,9 @@ func planFromSettings(bi *debug.BuildInfo) (buildPlan, error) {
 			if runsAProgram(v) {
 				return p, fmt.Errorf("build setting %s=%s would make the build run a program it names", k, v)
 			}
+			if unsafeFlag(k, v) {
+				return p, fmt.Errorf("build setting %s=%s is outside what a rebuild replays", k, v)
+			}
 			// The go command records -buildmode and -compiler on EVERY build, and
 			// passing them explicitly at their defaults changes the output bytes
 			// (measured: the explicit -buildmode=exe -compiler=gc build of the
@@ -186,7 +221,9 @@ func planFromSettings(bi *debug.BuildInfo) (buildPlan, error) {
 			}
 			p.flags = append(p.flags, k+"="+v)
 		case envKeyRE.MatchString(k):
-			if forbiddenEnv[k] {
+			// CGO_CFLAGS, CGO_LDFLAGS... reach the C toolchain (-fuse-ld=<program>):
+			// only the switch itself is replayed.
+			if forbiddenEnv[k] || (strings.HasPrefix(k, "CGO_") && (k != "CGO_ENABLED" || (v != "0" && v != "1"))) {
 				return p, fmt.Errorf("build setting %s is not one a rebuild replays", k)
 			}
 			p.env = append(p.env, k+"="+v)
@@ -285,7 +322,7 @@ func (r *Rebuilder) clone(ctx context.Context, url string) (string, error) {
 	out, err := run(ctx, work, gitEnv(), "git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-checkout", "--", url, dest)
 	if err != nil {
 		os.RemoveAll(work)
-		return "", &cloneError{err: fmt.Errorf("%w: %s", err, out), unreachable: unreachableRE.MatchString(out) || ctx.Err() != nil}
+		return "", &cloneError{err: fmt.Errorf("%w: %s", err, out), unreachable: unreachableRE.MatchString(out) && ctx.Err() == nil}
 	}
 	return dest, nil
 }
@@ -416,10 +453,13 @@ func (r *Rebuilder) Rebuild(bi *debug.BuildInfo, prefix, sha string) (res Rebuil
 
 	ctx, cancel := context.WithTimeout(context.Background(), r.timeout())
 	defer cancel()
-	// Out of time is a hook that could not read, not a verdict on the file.
+	// Out of time is a REFUSAL, never "could not read": the file chooses its
+	// toolchain and flags, so it controls how long its own rebuild takes, and a
+	// file that can outlast the hook must not thereby be allowed. A rebuild that
+	// needs longer is run once by hand, and its verdict is cached.
 	defer func() {
 		if !res.OK && !res.Mismatch && ctx.Err() != nil {
-			res.Unreachable = true
+			res.Unreachable = false
 			res.Detail = "gave up after " + r.timeout().String() + ": " + res.Detail
 		}
 	}()
@@ -489,7 +529,7 @@ func (r *Rebuilder) Install(cfg *PrivateConfig, pkgPath, tag, binDir string) (st
 
 	// The module is the nearest go.mod at or above the package.
 	rel := strings.TrimPrefix(strings.TrimPrefix(pkgPath, prefix), "/")
-	if rel != "" && !filepath.IsLocal(rel) {
+	if rel != "" && (!filepath.IsLocal(rel) || path.Clean(rel) != rel) {
 		return "", fmt.Errorf("package %q leaves the repository", pkgPath)
 	}
 	mdir, pkg := "", ""

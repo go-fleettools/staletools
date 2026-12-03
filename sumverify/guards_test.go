@@ -191,6 +191,7 @@ func TestInstallGuards(t *testing.T) {
 
 	for name, c := range map[string]struct{ pkg, tag, want string }{
 		"a package outside the repository": {privPrefix + "/../../x", "v0.1.0", "leaves the repository"},
+		"a package ending in a dot":        {privPrefix + "/sub/.", "sub/v0.1.0", "leaves the repository"},
 		"a package that does not build":    {privPrefix + "/sub/cmd/missing", "sub/v0.1.0", "exit status"},
 	} {
 		if _, err := rebuilder(repo).Install(cfg, c.pkg, c.tag, bin); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -275,5 +276,57 @@ func TestVerifyFailureShapes(t *testing.T) {
 
 	if _, err := buildinfo.ReadFile(file); err == nil {
 		t.Error("a text file is a Go binary")
+	}
+}
+
+func TestPlanRefusesWhatARebuildMustNotReplay(t *testing.T) {
+	plan := func(extra ...debug.BuildSetting) error {
+		bi := craftedInfo(strings.Repeat("a", 40), privPrefix, privPrefix)
+		bi.Settings = append(bi.Settings, extra...)
+		_, err := planFromSettings(bi)
+		return err
+	}
+	for name, s := range map[string]debug.BuildSetting{
+		"linker output path":     {Key: "-ldflags", Value: "-o=/tmp/x"},
+		"linker output, spaced":  {Key: "-ldflags", Value: "-s -o /tmp/x"},
+		"external link":          {Key: "-ldflags", Value: "-linkmode=external"},
+		"compiler output":        {Key: "-gcflags", Value: "all=-o=/tmp/x"},
+		"assembler output":       {Key: "-asmflags", Value: "-o=/tmp/x"},
+		"c-shared build":         {Key: "-buildmode", Value: "c-shared"},
+		"gccgo":                  {Key: "-compiler", Value: "gccgo"},
+		"linker flags through C": {Key: "CGO_LDFLAGS", Value: "-fuse-ld=/x"},
+		"compiler flags for C":   {Key: "CGO_CFLAGS", Value: "-x"},
+		"cgo switch with junk":   {Key: "CGO_ENABLED", Value: "2"},
+		"dangling -X":            {Key: "-ldflags", Value: "-X"},
+	} {
+		if err := plan(s); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	for name, s := range map[string]debug.BuildSetting{
+		"strip":           {Key: "-ldflags", Value: "-s -w"},
+		"version stamp":   {Key: "-ldflags", Value: "-X main.v=1 -X=main.w=2 -linkmode=internal"},
+		"no optimisation": {Key: "-gcflags", Value: "all=-N -l"},
+		"asm":             {Key: "-asmflags", Value: "-B"},
+		"pie":             {Key: "-buildmode", Value: "pie"},
+		"cgo off":         {Key: "CGO_ENABLED", Value: "0"},
+		"cgo on":          {Key: "CGO_ENABLED", Value: "1"},
+		"tags":            {Key: "-tags", Value: "a,b"},
+	} {
+		if err := plan(s); err != nil {
+			t.Errorf("%s refused: %v", name, err)
+		}
+	}
+}
+
+func TestOutOfTimeIsARefusalNotACouldNotRead(t *testing.T) {
+	needTools(t)
+	repo := fakeRepo(t)
+	head := git(t, repo, "rev-parse", "HEAD")
+	r := rebuilder(repo)
+	r.Timeout = time.Nanosecond
+	res := r.Rebuild(craftedInfo(head, privPrefix, privPrefix), privPrefix, strings.Repeat("0", 64))
+	if res.OK || res.Mismatch || res.Unreachable || !strings.Contains(res.Detail, "gave up after") {
+		t.Errorf("%+v", res)
 	}
 }

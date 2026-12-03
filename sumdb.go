@@ -82,7 +82,9 @@ func installPrivate(spec string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-const hookRebuildTimeout = 90 * time.Second
+// hookRebuildTimeout stays under the hook's own timeout in settings.json (20 s),
+// else the harness kills the hook and the command runs unchecked.
+const hookRebuildTimeout = 15 * time.Second
 
 // sumdbCheck is `staletools -sumdb [dir]`.
 //

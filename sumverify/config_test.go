@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -86,7 +87,7 @@ func TestLoadPrivateConfig(t *testing.T) {
 		t.Fatal("a directory read as a config")
 	}
 	// a file that cannot be opened is an error, not "no config"
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" { // chmod 0 does not deny reads there
 		if err := os.Chmod(p, 0); err != nil {
 			t.Fatal(err)
 		}

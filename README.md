@@ -243,7 +243,11 @@ scrubbed environment (`GOENV=off`, `GOWORK=off`, own module and build caches, ev
 result must be **byte-identical** (SHA-256), the idea of [reproducible Go builds](https://go.dev/blog/rebuild).
 Dependencies are still confirmed by the checksum database; a private dependency not in the
 config is `UNREBUILDABLE`. `REBUILT-OK` is cached by the binary's SHA-256. The rebuild
-timeout is 10 min for `-sumdb`, 90 s inside the hook.
+timeout is 10 min for `-sumdb`, 15 s inside the hook (under the hook's own 20 s limit). Only
+a replayed setting from an allowlist is accepted: `-ldflags` of `-s -w -X`, `-gcflags`/`-asmflags`
+of `-N -l -B`, `-buildmode` exe/pie, `-compiler` gc, and `CGO_ENABLED` alone; anything else
+(`-o`, external linking, `CGO_LDFLAGS`...) is `UNREBUILDABLE`, because the settings come
+from the file being judged and judging it must not run what it chose.
 
     staletools -install-private github.com/go-tex/measure/harness/cmd/measure@harness/v0.1.0
 
@@ -265,7 +269,9 @@ it runs from `~/.local/bin` — first word of each simple command, through `env`
 (*installed before sum.golang.org could verify it; reinstall the verified version*);
 `NOSUM` → deny (*no trust anchor*); `REBUILD-MISMATCH` → deny; `UNREBUILDABLE` → deny with
 its reason. If the hook cannot read (bad input, unreadable file, database or repository
-unreachable, rebuild timeout) it **allows and says so on stderr**: a refusal must be a verdict.
+unreachable) it **allows and says so on stderr**: a refusal must be a verdict. A rebuild that
+runs out of time is a **deny**, not an allow: the file chooses its toolchain and flags, so it
+controls how long its own rebuild takes. Run `staletools -sumdb` once; the verdict is cached.
 A cache hit costs one read and one SHA-256 of the file (about 12 ms measured).
 
 ## As a library: `sumverify`
