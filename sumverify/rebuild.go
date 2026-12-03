@@ -283,6 +283,12 @@ func gitEnv() []string {
 // `go env -w` file is switched off (GOENV=off), since it can set the same
 // variables. The module and build caches live in Dir, apart from the user's, so
 // a module another session put in the shared cache is not what is built.
+//
+// Not filtered: CC, CXX, PATH and the rest of the caller's environment pass
+// through unchanged. A cgo rebuild (CGO_ENABLED=1) therefore compiles with
+// whatever compiler the caller's environment names, and the go command is
+// found through the caller's PATH. The rebuild trusts the caller's toolchain
+// environment, as the caller's own `go build` would.
 func (r *Rebuilder) scrubbedEnv(goVersion string, p buildPlan) []string {
 	var env []string
 	for _, kv := range os.Environ() {
