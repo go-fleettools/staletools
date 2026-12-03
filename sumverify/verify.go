@@ -24,12 +24,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb"
@@ -54,6 +56,15 @@ const (
 	NoSum Verdict = "NOSUM"
 	// NotGo: not a Go binary.
 	NotGo Verdict = "NOTGO"
+	// RebuiltOK: a module of the private-module config, whose rebuild at a tag
+	// of its repository is byte-identical to the file.
+	RebuiltOK Verdict = "REBUILT-OK"
+	// RebuildMismatch: the rebuild succeeded and is NOT the file.
+	RebuildMismatch Verdict = "REBUILD-MISMATCH"
+	// Unrebuildable: a private-module binary that cannot be rebuilt; Detail says
+	// why (not built from a tag, dirty, no -trimpath, repository unreachable,
+	// build failed, a private dependency nobody vouches for).
+	Unrebuildable Verdict = "UNREBUILDABLE"
 )
 
 // Status classifies a failed lookup.
@@ -143,6 +154,10 @@ type Verifier struct {
 	Info func(io.ReaderAt) (*debug.BuildInfo, error)
 	// MaxSize bounds what is hashed; 0 means MaxFile.
 	MaxSize int64
+	// Private lists the modules confirmed by rebuilding; nil trusts none.
+	Private *PrivateConfig
+	// Rebuilder does the rebuilding for them.
+	Rebuilder *Rebuilder
 }
 
 // Verify returns the verdict for the file at path (symlinks are followed: what
@@ -156,9 +171,28 @@ func (v *Verifier) Verify(path string) (Result, error) {
 	return v.verifyOpen(path, f)
 }
 
+// statOrIrregular is f.Stat, except that a failed Stat answers a non-nil,
+// irregular FileInfo beside the error, so that no caller can dereference nil.
+func statOrIrregular(f *os.File) (fs.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
+		st = irregular{}
+	}
+	return st, err
+}
+
+type irregular struct{}
+
+func (irregular) Name() string       { return "" }
+func (irregular) Size() int64        { return 0 }
+func (irregular) Mode() fs.FileMode  { return fs.ModeIrregular }
+func (irregular) ModTime() time.Time { return time.Time{} }
+func (irregular) IsDir() bool        { return false }
+func (irregular) Sys() any           { return nil }
+
 func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
 	r := Result{Path: path}
-	st, err := f.Stat()
+	st, err := statOrIrregular(f)
 	if err != nil {
 		return r, err
 	}
@@ -200,6 +234,12 @@ func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
 		}
 	}
 
+	// A private module has no record in the database, ever: it is confirmed by
+	// rebuilding it, before anything is asked of sum.golang.org about it.
+	if prefix, ok := v.Private.Match(bi.Main.Path); ok {
+		return v.verifyPrivate(r, bi, prefix), nil
+	}
+
 	mods := modules(bi)
 	// `go install path@version` records the main module's h1; a build from a
 	// working tree records "(devel)", or a VCS pseudo-version WITHOUT a sum
@@ -211,6 +251,35 @@ func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
 		return r, nil
 	}
 
+	c := v.confirm(mods)
+	switch {
+	case len(c.mismatch) > 0:
+		r.Verdict, r.Bad = Mismatch, c.mismatch
+		r.Detail = fmt.Sprintf("%d module(s) carry an h1 that sum.golang.org does not hold", len(c.mismatch))
+	case len(c.unverified) > 0:
+		r.Verdict, r.Bad = Unverified, c.unverified
+		r.Unreachable = c.anyUnreachable && c.allUnreachable
+		r.Detail = fmt.Sprintf("%d module(s) not confirmed by sum.golang.org", len(c.unverified))
+		if c.firstErr != nil {
+			r.Detail += ": " + oneLine(c.firstErr.Error())
+		}
+	default:
+		r.Verdict = Verified
+		r.Detail = fmt.Sprintf("%d module(s) confirmed", len(mods))
+		v.remember("verified", r.SHA, r.Main)
+	}
+	return r, nil
+}
+
+// confirmation is what the checksum database said about a list of modules.
+type confirmation struct {
+	mismatch, unverified           []string
+	anyUnreachable, allUnreachable bool
+	firstErr                       error
+}
+
+// confirm asks the database about every module with a recorded hash.
+func (v *Verifier) confirm(mods []debug.Module) confirmation {
 	type out struct {
 		status Status
 		err    error
@@ -234,56 +303,106 @@ func (v *Verifier) verifyOpen(path string, f *os.File) (Result, error) {
 	}
 	wg.Wait()
 
-	var mismatch, unverified []string
-	anyUnreachable, allUnreachable := false, true
-	var firstErr error
+	c := confirmation{allUnreachable: true}
 	for i, m := range mods {
 		id := m.Path + "@" + m.Version
 		switch {
 		case m.Version == "" || m.Version == "(devel)":
-			unverified = append(unverified, id+" (local replacement or devel)")
-			allUnreachable = false
+			c.unverified = append(c.unverified, id+" (local replacement or devel)")
+			c.allUnreachable = false
 		case m.Sum == "":
-			unverified = append(unverified, id+" (no h1 recorded)")
-			allUnreachable = false
+			c.unverified = append(c.unverified, id+" (no h1 recorded)")
+			c.allUnreachable = false
 		case outs[i].status != OK:
-			unverified = append(unverified, id)
+			c.unverified = append(c.unverified, id)
 			if outs[i].status == Unreachable {
-				anyUnreachable = true
+				c.anyUnreachable = true
 			} else {
-				allUnreachable = false
+				c.allUnreachable = false
 			}
-			if firstErr == nil {
-				firstErr = outs[i].err
+			if c.firstErr == nil {
+				c.firstErr = outs[i].err
 			}
 		case !hasHash(outs[i].lines, m):
 			if len(outs[i].lines) == 0 {
-				unverified = append(unverified, id+" (no record)")
-				allUnreachable = false
+				c.unverified = append(c.unverified, id+" (no record)")
+				c.allUnreachable = false
 			} else {
-				mismatch = append(mismatch, id)
+				c.mismatch = append(c.mismatch, id)
 			}
 		}
 	}
-	sort.Strings(mismatch)
-	sort.Strings(unverified)
-	switch {
-	case len(mismatch) > 0:
-		r.Verdict, r.Bad = Mismatch, mismatch
-		r.Detail = fmt.Sprintf("%d module(s) carry an h1 that sum.golang.org does not hold", len(mismatch))
-	case len(unverified) > 0:
-		r.Verdict, r.Bad = Unverified, unverified
-		r.Unreachable = anyUnreachable && allUnreachable
-		r.Detail = fmt.Sprintf("%d module(s) not confirmed by sum.golang.org", len(unverified))
-		if firstErr != nil {
-			r.Detail += ": " + oneLine(firstErr.Error())
+	sort.Strings(c.mismatch)
+	sort.Strings(c.unverified)
+	return c
+}
+
+// verifyPrivate is the second trust anchor, for a main module the config lists:
+// its dependencies go through the checksum database as ever, and the main
+// module is confirmed by rebuilding it at a tag (see rebuild.go).
+func (v *Verifier) verifyPrivate(r Result, bi *debug.BuildInfo, prefix string) Result {
+	if v.CacheDir != "" {
+		if _, err := os.Stat(filepath.Join(v.CacheDir, "rebuilt", r.SHA)); err == nil {
+			r.Verdict, r.Cached = RebuiltOK, true
+			return r
 		}
-	default:
-		r.Verdict = Verified
-		r.Detail = fmt.Sprintf("%d module(s) confirmed", len(mods))
-		v.remember(r.SHA, r.Main)
 	}
-	return r, nil
+	// Dependencies: public ones are in the database. One the config lists is
+	// covered by the byte-identical rebuild (the go command refuses it unless
+	// the build can fetch it, and it cannot without relaxing sumdb). Any other
+	// that the database does not know is a private dependency nobody vouches for.
+	var deps []debug.Module
+	for _, m := range modules(bi)[1:] {
+		if _, own := v.Private.Match(m.Path); !own {
+			deps = append(deps, m)
+		}
+	}
+	c := v.confirm(deps)
+	switch {
+	case len(c.mismatch) > 0:
+		r.Verdict, r.Bad = Mismatch, c.mismatch
+		r.Detail = fmt.Sprintf("%d dependency module(s) carry an h1 that sum.golang.org does not hold", len(c.mismatch))
+		return r
+	case len(c.unverified) > 0:
+		r.Bad = c.unverified
+		r.Unreachable = c.anyUnreachable && c.allUnreachable
+		if r.Unreachable {
+			r.Verdict = Unverified
+			r.Detail = "dependencies not confirmed: sum.golang.org unreachable"
+		} else {
+			r.Verdict = Unrebuildable
+			r.Detail = fmt.Sprintf("%d dependency module(s) not confirmed by sum.golang.org: a private dependency must be listed in the private-module config", len(c.unverified))
+		}
+		return r
+	}
+	var rebuilder interface {
+		Rebuild(*debug.BuildInfo, string, string) RebuildResult
+	} = noRebuilder{}
+	if v.Rebuilder != nil {
+		rebuilder = v.Rebuilder
+	}
+	rb := rebuilder.Rebuild(bi, prefix, r.SHA)
+	r.Detail = rb.Detail
+	switch {
+	case rb.OK:
+		r.Verdict = RebuiltOK
+		v.remember("rebuilt", r.SHA, r.Main)
+	case rb.Mismatch:
+		r.Verdict = RebuildMismatch
+	case rb.Unreachable:
+		r.Verdict, r.Unreachable = Unrebuildable, true
+	default:
+		r.Verdict = Unrebuildable
+	}
+	return r
+}
+
+// noRebuilder stands in when a Verifier has none: nothing is rebuilt, so
+// nothing is confirmed.
+type noRebuilder struct{}
+
+func (noRebuilder) Rebuild(*debug.BuildInfo, string, string) RebuildResult {
+	return RebuildResult{Detail: "no rebuilder configured"}
 }
 
 // modules lists the main module and dependencies as the checksum database must
@@ -327,9 +446,10 @@ func oneLine(s string) string {
 	return s
 }
 
-func (v *Verifier) remember(sha, main string) {
+// remember records a POSITIVE verdict only, in the directory named for it.
+func (v *Verifier) remember(kind, sha, main string) {
 	if v.CacheDir == "" {
 		return
 	}
-	_ = writeAtomic(filepath.Join(v.CacheDir, "verified", sha), []byte(main+"\n"))
+	_ = writeAtomic(filepath.Join(v.CacheDir, kind, sha), []byte(main+"\n"))
 }

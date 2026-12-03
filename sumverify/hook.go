@@ -215,7 +215,11 @@ func split(cmd string) [][]string {
 //	MISMATCH   deny
 //	UNVERIFIED deny (unless the database simply could not be reached: then the
 //	           hook could not read, and a refusal must be a verdict)
-//	NOSUM      allow, noted
+//	NOSUM      deny (no trust anchor at all: it was allow+note until the private
+//	           modules had a second anchor, the rebuild)
+//	REBUILD-MISMATCH, UNREBUILDABLE  deny (unless the repository could not be
+//	           reached or the rebuild ran out of time: that is a hook that could
+//	           not read)
 //	error      allow, noted
 func (v *Verifier) Decide(command, binDir, home string) Decision {
 	var d Decision
@@ -235,8 +239,20 @@ func (v *Verifier) Decide(command, binDir, home string) Decision {
 			d.Deny = true
 			d.Reason = "sumdb: " + name + " was installed before sum.golang.org could verify it (" + r.Detail +
 				"); reinstall the verified version with GOBIN=" + binDir + " go install <path>@<version> once sumdb answers. Never GONOSUMDB."
+		case r.Verdict == RebuildMismatch:
+			d.Deny = true
+			d.Reason = "sumdb: " + name + " is NOT what its repository builds: " + r.Detail +
+				". Do not run it; reinstall with staletools -install-private <module>/<cmd>@<tag>"
+		case r.Verdict == Unrebuildable && r.Unreachable:
+			d.Notes = append(d.Notes, "sumdb: "+name+" could not be rebuilt in time or the repository is unreachable ("+r.Detail+") (allowed)")
+		case r.Verdict == Unrebuildable:
+			d.Deny = true
+			d.Reason = "sumdb: " + name + " is a private-module binary that cannot be rebuilt (" + r.Detail +
+				"); reinstall with staletools -install-private <module>/<cmd>@<tag>. Never relax sumdb."
 		case r.Verdict == NoSum:
-			d.Notes = append(d.Notes, "sumdb: "+name+" is NOSUM ("+r.Detail+")")
+			d.Deny = true
+			d.Reason = "sumdb: " + name + " has no trust anchor (" + r.Detail +
+				"); public module: reinstall with GOBIN=" + binDir + " go install <path>@<version>; private module (listed in the config): staletools -install-private <module>/<cmd>@<tag>"
 		}
 		if d.Deny {
 			return d
